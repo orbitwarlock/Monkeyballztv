@@ -1,0 +1,49 @@
+name: Build Monkeyballz TV Android APKs
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: true
+      - name: Extract complete project source
+        run: |
+          unzip -oq MonkeyballzTV-Android-Source.zip -d .source-staging
+          cp -a .source-staging/MonkeyballzTV/. .
+          rm -rf .source-staging
+          chmod +x gradlew
+      - name: Commit browsable project source
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add README.md .gitignore .github app-mobile app-tv core gradle build.gradle.kts settings.gradle.kts gradle.properties gradlew gradlew.bat
+          if ! git diff --cached --quiet; then
+            git commit -m "Import complete Monkeyballz TV Kotlin Android source"
+            git push
+          fi
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - name: Install Android API 35 SDK
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - name: Test TitleCleaner
+        run: ./gradlew :core:model:testDebugUnitTest --no-daemon --stacktrace
+      - name: Build Mobile and TV debug APKs
+        run: ./gradlew :app-mobile:assembleDebug :app-tv:assembleDebug --no-daemon --stacktrace
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MonkeyballzTV-debug-apks
+          path: |
+            app-mobile/build/outputs/apk/debug/*.apk
+            app-tv/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
