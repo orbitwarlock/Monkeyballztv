@@ -1,0 +1,341 @@
+package com.cineo.mobile
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.compose.BackHandler
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Tv
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.cineo.core.data.CineoRepository
+import com.cineo.core.model.AppSettings
+import com.cineo.core.model.MediaKind
+import com.cineo.core.model.PlaybackRequest
+import com.cineo.core.model.VodEpisode
+import com.cineo.core.model.VodItem
+import com.cineo.core.player.CineoPlayerScreen
+import com.cineo.mobile.ui.screens.MobileBrowseScreen
+import com.cineo.mobile.ui.screens.MobileDetailScreen
+import com.cineo.mobile.ui.screens.MobileHomeScreen
+import com.cineo.mobile.ui.screens.MobileMyListScreen
+import com.cineo.mobile.ui.screens.MobileSearchScreen
+import com.cineo.mobile.ui.screens.MobileSettingsScreen
+import com.cineo.mobile.ui.theme.CineoTheme
+import com.cineo.mobile.ui.theme.LocalCineoPalette
+import kotlinx.coroutines.launch
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        val repository = CineoRepository.getInstance(applicationContext)
+        setContent {
+            val settings by repository.settings.collectAsState(initial = AppSettings())
+            val snapshot by repository.snapshot.collectAsState()
+            val scope = rememberCoroutineScope()
+
+            LaunchedEffect(Unit) {
+                repository.initialize()
+            }
+
+            CineoTheme(themeId = settings.themeId) {
+                val palette = LocalCineoPalette.current
+                var activeTab by remember { mutableStateOf("home") }
+                var detailItemId by remember { mutableStateOf<String?>(null) }
+                var detailItem by remember { mutableStateOf<VodItem?>(null) }
+                var detailEpisodes by remember { mutableStateOf<List<VodEpisode>>(emptyList()) }
+                var loadingDetail by remember { mutableStateOf(false) }
+                var showSettings by remember { mutableStateOf(false) }
+                var playbackRequest by remember { mutableStateOf<PlaybackRequest?>(null) }
+                BackHandler(enabled = playbackRequest != null || showSettings || detailItemId != null) {
+                    when {
+                        playbackRequest != null -> playbackRequest = null
+                        showSettings -> showSettings = false
+                        detailItemId != null -> {
+                            detailItemId = null
+                            detailItem = null
+                            detailEpisodes = emptyList()
+                        }
+                    }
+                }
+
+                LaunchedEffect(detailItemId) {
+                    val id = detailItemId ?: return@LaunchedEffect
+                    loadingDetail = true
+                    val (loaded, eps) = repository.getItemWithDetails(id)
+                    detailItem = loaded
+                    detailEpisodes = eps
+                    loadingDetail = false
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(palette.background),
+                ) {
+                    when {
+                        playbackRequest != null -> {
+                            val req = playbackRequest!!
+                            CineoPlayerScreen(
+                                request = req,
+                                accentColor = palette.accent,
+                                isTv = false,
+                                onProgressUpdate = { p -> scope.launch { repository.saveProgress(p) } },
+                                onNextEpisode = req.nextEpisode?.let { next ->
+                                    {
+                                        playbackRequest = PlaybackRequest(
+                                            itemId = req.itemId,
+                                            episodeId = next.id,
+                                            title = req.title,
+                                            subtitle = "S${next.seasonNumber}:E${next.episodeNumber} • ${next.title}",
+                                            streamUrl = next.streamUrl,
+                                            startPositionMs = 0L,
+                                            mediaKey = "${req.mediaKey.substringBefore(":S")}:S${next.seasonNumber}:E${next.episodeNumber}",
+                                            kind = MediaKind.SERIES,
+                                            artworkUrl = next.stillUrl ?: req.artworkUrl,
+                                        nextEpisode = detailEpisodes.getOrNull(detailEpisodes.indexOfFirst { it.id == next.id } + 1),
+                                        )
+                                    }
+                                },
+                                onBack = { playbackRequest = null },
+                            )
+                        }
+
+                        showSettings -> {
+                            Box(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+                                MobileSettingsScreen(
+                                    repository = repository,
+                                    snapshot = snapshot,
+                                    settings = settings,
+                                    onBack = { showSettings = false },
+                                )
+                            }
+                        }
+
+                        detailItemId != null -> {
+                            Box(Modifier.fillMaxSize().navigationBarsPadding()) {
+                                MobileDetailScreen(
+                                    item = detailItem,
+                                    episodes = detailEpisodes,
+                                    isLoadingDetails = loadingDetail,
+                                    onBack = { detailItemId = null; detailItem = null; detailEpisodes = emptyList() },
+                                    onPlayMovie = { item, source ->
+                                        playbackRequest = PlaybackRequest(
+                                            itemId = item.id,
+                                            title = item.cleanTitle,
+                                            subtitle = "Movie • ${source?.qualityLabel ?: item.qualityTag.ifBlank { "HD" }}",
+                                            streamUrl = source?.streamUrl ?: item.streamUrl,
+                                            startPositionMs = item.progress?.takeIf { !it.completed }?.positionMs ?: 0L,
+                                            mediaKey = item.mergeKey,
+                                            kind = MediaKind.MOVIE,
+                                            artworkUrl = item.backdropUrl ?: item.posterUrl,
+                                            sources = item.alternateSources,
+                                        )
+                                    },
+                                    onPlayEpisode = { item, ep ->
+                                        val idx = detailEpisodes.indexOfFirst { it.id == ep.id }
+                                        val nextEp = if (idx >= 0 && idx + 1 < detailEpisodes.size) detailEpisodes[idx + 1] else null
+                                        playbackRequest = PlaybackRequest(
+                                            itemId = item.id,
+                                            episodeId = ep.id,
+                                            title = item.cleanTitle,
+                                            subtitle = "S${ep.seasonNumber}:E${ep.episodeNumber} • ${ep.title}",
+                                            streamUrl = ep.streamUrl,
+                                            startPositionMs = ep.progress?.takeIf { !it.completed }?.positionMs ?: 0L,
+                                            mediaKey = "${item.mergeKey}:S${ep.seasonNumber}:E${ep.episodeNumber}",
+                                            kind = MediaKind.SERIES,
+                                            artworkUrl = ep.stillUrl ?: item.backdropUrl ?: item.posterUrl,
+                                            nextEpisode = nextEp,
+                                        )
+                                    },
+                                    onToggleWatchlist = { item ->
+                                        scope.launch {
+                                            repository.toggleWatchlist(item)
+                                            detailItem = detailItem?.copy(isInWatchlist = !item.isInWatchlist)
+                                        }
+                                    },
+                                )
+                            }
+                        }
+
+                        else -> {
+                            Box(Modifier.fillMaxSize().statusBarsPadding()) {
+                                when (activeTab) {
+                                    "home" -> MobileHomeScreen(
+                                        snapshot = snapshot,
+                                        settings = settings,
+                                        onSelectPlaylist = { id -> scope.launch { repository.setActivePlaylist(id) } },
+                                        onOpenDetail = { item -> detailItem = item; detailItemId = item.id },
+                                        onPlayItem = { item ->
+                                            if (item.kind == MediaKind.SERIES) {
+                                                detailItem = item
+                                                detailItemId = item.id
+                                            } else {
+                                                playbackRequest = PlaybackRequest(
+                                                    itemId = item.id,
+                                                    title = item.cleanTitle,
+                                                    subtitle = "Movie • ${item.qualityTag.ifBlank { "HD" }}",
+                                                    streamUrl = item.streamUrl,
+                                                    startPositionMs = item.progress?.takeIf { !it.completed }?.positionMs ?: 0L,
+                                                    mediaKey = item.mergeKey,
+                                                    kind = MediaKind.MOVIE,
+                                                    artworkUrl = item.backdropUrl ?: item.posterUrl,
+                                                    sources = item.alternateSources,
+                                                )
+                                            }
+                                        },
+                                        onToggleWatchlist = { item -> scope.launch { repository.toggleWatchlist(item) } },
+                                        onResumeProgress = { p ->
+                                            val matched = snapshot.items.firstOrNull { it.id == p.itemId || p.mediaKey == it.mergeKey || p.mediaKey.startsWith("${it.mergeKey}:S") }
+                                            if (matched != null) {
+                                                if (matched.kind == MediaKind.SERIES) {
+                                                    detailItem = matched
+                                                    detailItemId = matched.id
+                                                } else {
+                                                    playbackRequest = PlaybackRequest(
+                                                        itemId = matched.id,
+                                                        title = matched.cleanTitle,
+                                                        subtitle = p.subtitle,
+                                                        streamUrl = matched.streamUrl,
+                                                        startPositionMs = p.positionMs,
+                                                        mediaKey = p.mediaKey,
+                                                        kind = matched.kind,
+                                                        artworkUrl = matched.backdropUrl ?: matched.posterUrl,
+                                                        sources = matched.alternateSources,
+                                                    )
+                                                }
+                                            }
+                                        },
+                                        onNavigateTab = { tab -> activeTab = tab },
+                                        onOpenSettings = { showSettings = true },
+                                    )
+                                    "movies" -> MobileBrowseScreen(
+                                        title = "Movies",
+                                        kind = MediaKind.MOVIE,
+                                        snapshot = snapshot,
+                                        onOpenDetail = { item -> detailItem = item; detailItemId = item.id },
+                                    )
+                                    "series" -> MobileBrowseScreen(
+                                        title = "TV Series",
+                                        kind = MediaKind.SERIES,
+                                        snapshot = snapshot,
+                                        onOpenDetail = { item -> detailItem = item; detailItemId = item.id },
+                                    )
+                                    "mylist" -> MobileMyListScreen(
+                                        snapshot = snapshot,
+                                        onOpenDetail = { item -> detailItem = item; detailItemId = item.id },
+                                    )
+                                    "search" -> MobileSearchScreen(
+                                        snapshot = snapshot,
+                                        onOpenDetail = { item -> detailItem = item; detailItemId = item.id },
+                                    )
+                                }
+
+                                // Frosted floating pill bottom navigation (VOD only — zero Live TV!)
+                                FloatingBottomNav(
+                                    activeTab = activeTab,
+                                    onSelect = { activeTab = it },
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .navigationBarsPadding()
+                                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private data class NavTab(val id: String, val label: String, val icon: ImageVector)
+
+@Composable
+private fun FloatingBottomNav(
+    activeTab: String,
+    onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalCineoPalette.current
+    val tabs = listOf(
+        NavTab("home", "Home", Icons.Rounded.Home),
+        NavTab("movies", "Movies", Icons.Rounded.Movie),
+        NavTab("series", "Series", Icons.Rounded.Tv),
+        NavTab("mylist", "My List", Icons.Rounded.Bookmark),
+        NavTab("search", "Search", Icons.Rounded.Search),
+    )
+    Surface(
+        color = palette.navBar,
+        shape = RoundedCornerShape(32.dp),
+        border = BorderStroke(0.7.dp, palette.border.copy(alpha = 0.8f)),
+        shadowElevation = 12.dp,
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceAround,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            tabs.forEach { tab ->
+                val active = tab.id == activeTab
+                val tint = if (active) {
+                    if (palette.isDark) palette.textPrimary else palette.accent
+                } else {
+                    palette.textSecondary
+                }
+                Column(
+                    modifier = Modifier
+                        .clickable { onSelect(tab.id) }
+                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Icon(tab.icon, tab.label, tint = tint, modifier = Modifier.size(22.dp))
+                    Text(
+                        text = tab.label,
+                        color = tint,
+                        fontSize = 10.sp,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                    )
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,281 @@
+package com.cineo.mobile.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.cineo.core.data.CineoSnapshot
+import com.cineo.core.model.MediaKind
+import com.cineo.core.model.VodItem
+import com.cineo.mobile.ui.components.PosterCard
+import com.cineo.mobile.ui.theme.LocalCineoPalette
+
+@Composable
+fun MobileBrowseScreen(
+    title: String,
+    kind: MediaKind,
+    snapshot: CineoSnapshot,
+    onOpenDetail: (VodItem) -> Unit,
+) {
+    val palette = LocalCineoPalette.current
+    val categories = remember(snapshot.categories, kind) {
+        snapshot.categories.filter { it.kind == kind }.distinctBy { it.cleanName }
+    }
+    var selectedCategory by remember { mutableStateOf("All") }
+    var sortMode by remember { mutableStateOf("Top Rated") }
+
+    val filtered = remember(snapshot.items, kind, selectedCategory, sortMode) {
+        snapshot.items
+            .filter { it.kind == kind }
+            .filter { selectedCategory == "All" || it.categoryName.equals(selectedCategory, ignoreCase = true) }
+            .let { list ->
+                when (sortMode) {
+                    "Top Rated" -> list.sortedByDescending { it.rating ?: 0.0 }
+                    "Newest" -> list.sortedByDescending { it.year ?: 0 }
+                    "A–Z" -> list.sortedBy { it.cleanTitle }
+                    else -> list.sortedByDescending { it.addedAt }
+                }
+            }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.background)
+            .padding(top = 16.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(title, color = palette.textPrimary, fontSize = 24.sp, fontWeight = FontWeight.Black)
+            Spacer(Modifier.weight(1f))
+            Text("${filtered.size} titles", color = palette.textSecondary, fontSize = 12.sp)
+        }
+        Spacer(Modifier.height(12.dp))
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            item {
+                FilterChipPill("All", selectedCategory == "All") { selectedCategory = "All" }
+            }
+            items(categories) { cat ->
+                FilterChipPill(cat.cleanName, selectedCategory == cat.cleanName) { selectedCategory = cat.cleanName }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            items(listOf("Top Rated", "Recently Added", "Newest", "A–Z")) { mode ->
+                FilterChipPill(mode, sortMode == mode, isSecondary = true) { sortMode = mode }
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(3),
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 110.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            items(filtered, key = { it.id }) { item ->
+                PosterCard(item = item, width = 108.dp, height = 160.dp, onClick = { onOpenDetail(item) })
+            }
+        }
+    }
+}
+
+@Composable
+fun MobileSearchScreen(
+    snapshot: CineoSnapshot,
+    onOpenDetail: (VodItem) -> Unit,
+) {
+    val palette = LocalCineoPalette.current
+    var query by remember { mutableStateOf("") }
+    val results = remember(snapshot.items, query) {
+        if (query.isBlank()) snapshot.items.sortedByDescending { it.rating ?: 0.0 }
+        else {
+            val q = query.trim().lowercase()
+            snapshot.items.filter {
+                q in it.cleanTitle.lowercase() ||
+                    q in it.rawTitle.lowercase() ||
+                    it.genres.any { g -> q in g.lowercase() } ||
+                    it.cast.any { c -> q in c.lowercase() }
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.background)
+            .padding(top = 16.dp),
+    ) {
+        Text(
+            "Search VOD",
+            color = palette.textPrimary,
+            fontSize = 24.sp,
+            fontWeight = FontWeight.Black,
+            modifier = Modifier.padding(horizontal = 16.dp),
+        )
+        Spacer(Modifier.height(12.dp))
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            placeholder = { Text("Search movies, series, genres, cast...", color = palette.textSecondary) },
+            leadingIcon = { Icon(Icons.Rounded.Search, null, tint = palette.textSecondary) },
+            singleLine = true,
+            shape = RoundedCornerShape(16.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = palette.accent,
+                unfocusedBorderColor = palette.border,
+                focusedContainerColor = palette.surface,
+                unfocusedContainerColor = palette.surface,
+                focusedTextColor = palette.textPrimary,
+                unfocusedTextColor = palette.textPrimary,
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+        )
+        Spacer(Modifier.height(10.dp))
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            items(listOf("Sci-Fi", "Thriller", "Mystery", "4K", "Animation", "Drama")) { tag ->
+                FilterChipPill(tag, query.equals(tag, ignoreCase = true), isSecondary = true) {
+                    query = if (query.equals(tag, ignoreCase = true)) "" else tag
+                }
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(3),
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 110.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            items(results, key = { it.id }) { item ->
+                PosterCard(item = item, width = 108.dp, height = 160.dp, onClick = { onOpenDetail(item) })
+            }
+        }
+    }
+}
+
+@Composable
+fun MobileMyListScreen(
+    snapshot: CineoSnapshot,
+    onOpenDetail: (VodItem) -> Unit,
+) {
+    val palette = LocalCineoPalette.current
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.background)
+            .padding(top = 16.dp),
+    ) {
+        Text(
+            "My List",
+            color = palette.textPrimary,
+            fontSize = 24.sp,
+            fontWeight = FontWeight.Black,
+            modifier = Modifier.padding(horizontal = 16.dp),
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "Synced locally • Ready for Trakt & JSON Backup",
+            color = palette.textSecondary,
+            fontSize = 12.sp,
+            modifier = Modifier.padding(horizontal = 16.dp),
+        )
+        Spacer(Modifier.height(14.dp))
+        if (snapshot.watchlistItems.isEmpty()) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(Icons.Rounded.Bookmark, null, tint = palette.textSecondary, modifier = Modifier.size(48.dp))
+                    Spacer(Modifier.height(8.dp))
+                    Text("No saved titles yet", color = palette.textSecondary)
+                }
+            }
+        } else {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(3),
+                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 110.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                items(snapshot.watchlistItems, key = { it.id }) { item ->
+                    PosterCard(item = item, width = 108.dp, height = 160.dp, onClick = { onOpenDetail(item) })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FilterChipPill(label: String, selected: Boolean, isSecondary: Boolean = false, onClick: () -> Unit) {
+    val palette = LocalCineoPalette.current
+    Surface(
+        color = when {
+            selected && !isSecondary -> palette.accent
+            selected -> palette.accent.copy(alpha = 0.2f)
+            else -> palette.surface
+        },
+        shape = RoundedCornerShape(50),
+        border = BorderStroke(0.6.dp, if (selected) palette.accent else palette.border),
+        modifier = Modifier.clickable(onClick = onClick),
+    ) {
+        Text(
+            text = label,
+            color = when {
+                selected && !isSecondary -> Color.White
+                selected -> palette.accent
+                else -> palette.textSecondary
+            },
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+        )
+    }
+}

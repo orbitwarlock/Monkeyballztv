@@ -1,0 +1,305 @@
+package com.cineo.tv
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Tv
+import androidx.compose.material3.Icon
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.dp
+import com.cineo.core.data.CineoRepository
+import com.cineo.core.model.AppSettings
+import com.cineo.core.model.MediaKind
+import com.cineo.core.model.PlaybackRequest
+import com.cineo.core.model.VodEpisode
+import com.cineo.core.model.VodItem
+import com.cineo.core.player.CineoPlayerScreen
+import com.cineo.tv.ui.components.TvLogoMark
+import com.cineo.tv.ui.screens.TvBrowseGridScreen
+import com.cineo.tv.ui.screens.TvDetailScreen
+import com.cineo.tv.ui.screens.TvHomeScreen
+import com.cineo.tv.ui.screens.TvSearchScreen
+import com.cineo.tv.ui.screens.TvSettingsScreen
+import com.cineo.tv.ui.theme.CineoTvTheme
+import com.cineo.tv.ui.theme.LocalTvPalette
+import kotlinx.coroutines.launch
+
+class TvMainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val repository = CineoRepository.getInstance(applicationContext)
+        setContent {
+            val settings by repository.settings.collectAsState(initial = AppSettings())
+            val snapshot by repository.snapshot.collectAsState()
+            val scope = rememberCoroutineScope()
+
+            LaunchedEffect(Unit) { repository.initialize() }
+
+            CineoTvTheme(themeId = settings.themeId) {
+                val palette = LocalTvPalette.current
+                var activeNav by remember { mutableStateOf("home") }
+                var detailItemId by remember { mutableStateOf<String?>(null) }
+                var detailItem by remember { mutableStateOf<VodItem?>(null) }
+                var detailEpisodes by remember { mutableStateOf<List<VodEpisode>>(emptyList()) }
+                var playbackRequest by remember { mutableStateOf<PlaybackRequest?>(null) }
+                BackHandler(enabled = playbackRequest != null || detailItemId != null || activeNav != "home") {
+                    when {
+                        playbackRequest != null -> playbackRequest = null
+                        detailItemId != null -> {
+                            detailItemId = null
+                            detailItem = null
+                            detailEpisodes = emptyList()
+                        }
+                        else -> activeNav = "home"
+                    }
+                }
+
+                LaunchedEffect(detailItemId) {
+                    val id = detailItemId ?: return@LaunchedEffect
+                    val (loaded, eps) = repository.getItemWithDetails(id)
+                    detailItem = loaded
+                    detailEpisodes = eps
+                }
+
+                when {
+                    playbackRequest != null -> {
+                        val req = playbackRequest!!
+                        CineoPlayerScreen(
+                            request = req,
+                            accentColor = palette.accent,
+                            isTv = true,
+                            onProgressUpdate = { p -> scope.launch { repository.saveProgress(p) } },
+                            onNextEpisode = req.nextEpisode?.let { next ->
+                                {
+                                    playbackRequest = PlaybackRequest(
+                                        itemId = req.itemId,
+                                        episodeId = next.id,
+                                        title = req.title,
+                                        subtitle = "S${next.seasonNumber}:E${next.episodeNumber} • ${next.title}",
+                                        streamUrl = next.streamUrl,
+                                        startPositionMs = 0L,
+                                        mediaKey = "${req.mediaKey.substringBefore(":S")}:S${next.seasonNumber}:E${next.episodeNumber}",
+                                        kind = MediaKind.SERIES,
+                                        artworkUrl = next.stillUrl ?: req.artworkUrl,
+                                        nextEpisode = detailEpisodes.getOrNull(detailEpisodes.indexOfFirst { it.id == next.id } + 1),
+                                    )
+                                }
+                            },
+                            onBack = { playbackRequest = null },
+                        )
+                    }
+
+                    detailItemId != null -> {
+                        TvDetailScreen(
+                            item = detailItem,
+                            episodes = detailEpisodes,
+                            onBack = { detailItemId = null; detailItem = null; detailEpisodes = emptyList() },
+                            onPlayMovie = { item, source ->
+                                playbackRequest = PlaybackRequest(
+                                    itemId = item.id,
+                                    title = item.cleanTitle,
+                                    subtitle = "Movie • ${source?.qualityLabel ?: item.qualityTag.ifBlank { "HD" }}",
+                                    streamUrl = source?.streamUrl ?: item.streamUrl,
+                                    startPositionMs = item.progress?.takeIf { !it.completed }?.positionMs ?: 0L,
+                                    mediaKey = item.mergeKey,
+                                    kind = MediaKind.MOVIE,
+                                    artworkUrl = item.backdropUrl ?: item.posterUrl,
+                                    sources = item.alternateSources,
+                                )
+                            },
+                            onPlayEpisode = { item, ep ->
+                                val idx = detailEpisodes.indexOfFirst { it.id == ep.id }
+                                val nextEp = if (idx >= 0 && idx + 1 < detailEpisodes.size) detailEpisodes[idx + 1] else null
+                                playbackRequest = PlaybackRequest(
+                                    itemId = item.id,
+                                    episodeId = ep.id,
+                                    title = item.cleanTitle,
+                                    subtitle = "S${ep.seasonNumber}:E${ep.episodeNumber} • ${ep.title}",
+                                    streamUrl = ep.streamUrl,
+                                    startPositionMs = ep.progress?.takeIf { !it.completed }?.positionMs ?: 0L,
+                                    mediaKey = "${item.mergeKey}:S${ep.seasonNumber}:E${ep.episodeNumber}",
+                                    kind = MediaKind.SERIES,
+                                    artworkUrl = ep.stillUrl ?: item.backdropUrl ?: item.posterUrl,
+                                    nextEpisode = nextEp,
+                                )
+                            },
+                            onToggleWatchlist = { item ->
+                                scope.launch {
+                                    repository.toggleWatchlist(item)
+                                    detailItem = detailItem?.copy(isInWatchlist = !item.isInWatchlist)
+                                }
+                            },
+                        )
+                    }
+
+                    else -> {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(palette.background),
+                        ) {
+                            // Slim 10-Foot Left Icon Rail (VOD-only — zero Live TV!)
+                            TvNavigationRail(
+                                active = activeNav,
+                                onSelect = { activeNav = it },
+                            )
+                            Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                                when (activeNav) {
+                                    "home" -> TvHomeScreen(
+                                        snapshot = snapshot,
+                                        onOpenDetail = { item -> detailItem = item; detailItemId = item.id },
+                                        onPlayItem = { item ->
+                                            if (item.kind == MediaKind.SERIES) {
+                                                detailItem = item
+                                                detailItemId = item.id
+                                            } else {
+                                                playbackRequest = PlaybackRequest(
+                                                    itemId = item.id,
+                                                    title = item.cleanTitle,
+                                                    subtitle = "Movie • ${item.qualityTag.ifBlank { "HD" }}",
+                                                    streamUrl = item.streamUrl,
+                                                    startPositionMs = item.progress?.takeIf { !it.completed }?.positionMs ?: 0L,
+                                                    mediaKey = item.mergeKey,
+                                                    kind = MediaKind.MOVIE,
+                                                    artworkUrl = item.backdropUrl ?: item.posterUrl,
+                                                    sources = item.alternateSources,
+                                                )
+                                            }
+                                        },
+                                        onToggleWatchlist = { item -> scope.launch { repository.toggleWatchlist(item) } },
+                                        onResumeProgress = { p ->
+                                            val matched = snapshot.items.firstOrNull { it.id == p.itemId || p.mediaKey == it.mergeKey || p.mediaKey.startsWith("${it.mergeKey}:S") }
+                                            if (matched != null) {
+                                                detailItem = matched
+                                                detailItemId = matched.id
+                                            }
+                                        },
+                                    )
+                                    "movies" -> TvBrowseGridScreen(
+                                        title = "Movies",
+                                        items = snapshot.items.filter { it.kind == MediaKind.MOVIE },
+                                        onOpenDetail = { item -> detailItem = item; detailItemId = item.id },
+                                    )
+                                    "series" -> TvBrowseGridScreen(
+                                        title = "TV Series",
+                                        items = snapshot.items.filter { it.kind == MediaKind.SERIES },
+                                        onOpenDetail = { item -> detailItem = item; detailItemId = item.id },
+                                    )
+                                    "mylist" -> TvBrowseGridScreen(
+                                        title = "My List",
+                                        items = snapshot.watchlistItems,
+                                        onOpenDetail = { item -> detailItem = item; detailItemId = item.id },
+                                    )
+                                    "search" -> TvSearchScreen(
+                                        snapshot = snapshot,
+                                        onOpenDetail = { item -> detailItem = item; detailItemId = item.id },
+                                    )
+                                    "settings" -> TvSettingsScreen(
+                                        repository = repository,
+                                        snapshot = snapshot,
+                                        settings = settings,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private data class TvNavItem(val id: String, val icon: ImageVector, val label: String)
+
+@Composable
+private fun TvNavigationRail(active: String, onSelect: (String) -> Unit) {
+    val palette = LocalTvPalette.current
+    val topItems = listOf(
+        TvNavItem("search", Icons.Rounded.Search, "Search"),
+        TvNavItem("home", Icons.Rounded.Home, "Home"),
+        TvNavItem("movies", Icons.Rounded.Movie, "Movies"),
+        TvNavItem("series", Icons.Rounded.Tv, "Series"),
+        TvNavItem("mylist", Icons.Rounded.Bookmark, "My List"),
+    )
+
+    Column(
+        modifier = Modifier
+            .width(74.dp)
+            .fillMaxHeight()
+            .background(palette.rail)
+            .padding(vertical = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+        TvLogoMark(size = 38.dp)
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            topItems.forEach { nav ->
+                RailIcon(nav.icon, nav.label, active == nav.id) { onSelect(nav.id) }
+            }
+        }
+        RailIcon(Icons.Rounded.Settings, "Settings", active == "settings") { onSelect("settings") }
+    }
+}
+
+@Composable
+private fun RailIcon(icon: ImageVector, label: String, selected: Boolean, onClick: () -> Unit) {
+    val palette = LocalTvPalette.current
+    var focused by remember { mutableStateOf(false) }
+    Box(
+        modifier = Modifier
+            .size(46.dp)
+            .clip(CircleShape)
+            .background(
+                when {
+                    selected -> palette.accent
+                    focused -> palette.surfaceElevated
+                    else -> Color.Transparent
+                },
+            )
+            .onFocusChanged { focused = it.isFocused }
+            .focusable()
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = if (selected || focused) Color.White else palette.textSecondary,
+            modifier = Modifier.size(22.dp),
+        )
+    }
+}

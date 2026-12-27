@@ -1,0 +1,21 @@
+# Gradle / Android Studio
+.gradle/
+**/build/
+.idea/
+*.iml
+local.properties
+captures/
+.externalNativeBuild/
+.cxx/
+# Signatures / account exports
+*.keystore
+*.jks
+*.p12
+*.pem
+*.key
+*sync-bundle*.json
+*.apk
+*.aab
+# OS noise
+.DS_Store
+Thumbs.db

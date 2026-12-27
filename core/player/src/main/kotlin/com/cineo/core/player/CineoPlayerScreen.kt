@@ -1,0 +1,495 @@
+package com.cineo.core.player
+
+import android.content.Context
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Forward10
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Replay10
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import com.cineo.core.model.PlaybackRequest
+import com.cineo.core.model.WatchProgress
+import kotlinx.coroutines.delay
+import okhttp3.OkHttpClient
+import java.util.concurrent.TimeUnit
+
+/**
+ * Shared Media3 ExoPlayer surface for both Mobile and Android TV.
+ * Includes resume positioning, multi-source fallback switching, subtitle toggle,
+ * auto-saving progress every 5s, and Next Episode trigger.
+ */
+@OptIn(UnstableApi::class)
+@Composable
+fun CineoPlayerScreen(
+    request: PlaybackRequest,
+    accentColor: Color,
+    isTv: Boolean = false,
+    onProgressUpdate: (WatchProgress) -> Unit,
+    onNextEpisode: (() -> Unit)? = null,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    val sourceUrls = remember(request) {
+        (listOf(request.streamUrl) + request.sources.map { it.streamUrl })
+            .filter { it.isNotBlank() }.distinct()
+    }
+    var currentSourceIndex by remember(request.mediaKey, request.streamUrl) { mutableStateOf(0) }
+    val activeUrl = sourceUrls.getOrNull(currentSourceIndex) ?: request.streamUrl
+
+    // Recreate the player when switching episodes so every progress callback
+    // belongs to the correct movie/episode and playback starts at its own resume point.
+    val player = remember(context, request.mediaKey, request.streamUrl) {
+        buildExoPlayer(context)
+    }
+
+    var isPlaying by remember { mutableStateOf(true) }
+    var isBuffering by remember { mutableStateOf(true) }
+    var positionMs by remember { mutableLongStateOf(request.startPositionMs) }
+    var durationMs by remember { mutableLongStateOf(0L) }
+    var controlsVisible by remember { mutableStateOf(true) }
+    var subtitlesEnabled by remember { mutableStateOf(true) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(activeUrl) {
+        errorMessage = null
+        isBuffering = true
+        player.setMediaItem(MediaItem.fromUri(activeUrl))
+        player.prepare()
+        val resumeAt = if (currentSourceIndex == 0) request.startPositionMs else positionMs
+        if (resumeAt > 0L) player.seekTo(resumeAt)
+        player.playWhenReady = true
+    }
+
+    DisposableEffect(player, request) {
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                isBuffering = playbackState == Player.STATE_BUFFERING
+                if (playbackState == Player.STATE_ENDED) {
+                    onProgressUpdate(
+                        WatchProgress(
+                            mediaKey = request.mediaKey,
+                            itemId = request.itemId,
+                            episodeId = request.episodeId,
+                            kind = request.kind,
+                            title = request.title,
+                            subtitle = request.subtitle,
+                            artworkUrl = request.artworkUrl,
+                            positionMs = player.duration.coerceAtLeast(1L),
+                            durationMs = player.duration.coerceAtLeast(1L),
+                            completed = true,
+                        ),
+                    )
+                    onNextEpisode?.invoke()
+                }
+            }
+
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                if (currentSourceIndex < sourceUrls.lastIndex) {
+                    currentSourceIndex++
+                } else {
+                    errorMessage = "Playback error (${error.errorCodeName}). No working sources remain."
+                }
+            }
+        }
+        player.addListener(listener)
+        onDispose {
+            val dur = player.duration.coerceAtLeast(0L)
+            val pos = player.currentPosition.coerceAtLeast(0L)
+            if (dur > 0L && pos > 3_000L) {
+                onProgressUpdate(
+                    WatchProgress(
+                        mediaKey = request.mediaKey,
+                        itemId = request.itemId,
+                        episodeId = request.episodeId,
+                        kind = request.kind,
+                        title = request.title,
+                        subtitle = request.subtitle,
+                        artworkUrl = request.artworkUrl,
+                        positionMs = pos,
+                        durationMs = dur,
+                        completed = (pos.toFloat() / dur.toFloat()) > 0.94f,
+                    ),
+                )
+            }
+            player.removeListener(listener)
+            player.release()
+        }
+    }
+
+    // Track playback position & auto-save every 5 seconds
+    LaunchedEffect(player, request) {
+        var tick = 0
+        while (true) {
+            positionMs = player.currentPosition.coerceAtLeast(0L)
+            durationMs = player.duration.coerceAtLeast(0L)
+            if (tick % 5 == 0 && durationMs > 0L && positionMs > 3_000L) {
+                onProgressUpdate(
+                    WatchProgress(
+                        mediaKey = request.mediaKey,
+                        itemId = request.itemId,
+                        episodeId = request.episodeId,
+                        kind = request.kind,
+                        title = request.title,
+                        subtitle = request.subtitle,
+                        artworkUrl = request.artworkUrl,
+                        positionMs = positionMs,
+                        durationMs = durationMs,
+                        completed = (positionMs.toFloat() / durationMs.toFloat()) > 0.94f,
+                    ),
+                )
+            }
+            tick++
+            delay(1_000L)
+        }
+    }
+
+    // Auto-hide controls while playing
+    LaunchedEffect(controlsVisible, isPlaying) {
+        if (controlsVisible && isPlaying && errorMessage == null) {
+            delay(if (isTv) 5_500L else 4_000L)
+            controlsVisible = false
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .clickable(
+                indication = null,
+                interactionSource = remember { MutableInteractionSource() },
+            ) { controlsVisible = !controlsVisible },
+    ) {
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { ctx ->
+                PlayerView(ctx).apply {
+                    this.player = player
+                    useController = false
+                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    layoutParams = FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                    )
+                }
+            },
+        )
+
+        if (isBuffering && errorMessage == null) {
+            CircularProgressIndicator(
+                color = accentColor,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(if (isTv) 56.dp else 44.dp),
+            )
+        }
+
+        errorMessage?.let { msg ->
+            Surface(
+                color = Color(0xCC111827),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(24.dp),
+            ) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(msg, color = Color.White, fontWeight = FontWeight.Medium)
+                    if (sourceUrls.size > 1) {
+                        Spacer(Modifier.height(12.dp))
+                        Surface(
+                            color = accentColor,
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier.clickable {
+                                currentSourceIndex = (currentSourceIndex + 1) % sourceUrls.size
+                            },
+                        ) {
+                            Text(
+                                text = "Switch Source",
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = controlsVisible || errorMessage != null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color(0xB3000000), Color.Transparent, Color(0xCC000000)),
+                        ),
+                    ),
+            ) {
+                // Top bar
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = if (isTv) 36.dp else 16.dp, vertical = if (isTv) 28.dp else 20.dp)
+                        .align(Alignment.TopCenter),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color(0x66000000)),
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White)
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = request.title,
+                            color = Color.White,
+                            fontSize = if (isTv) 22.sp else 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (request.subtitle.isNotBlank()) {
+                            Text(
+                                text = request.subtitle,
+                                color = Color.White.copy(alpha = 0.78f),
+                                fontSize = if (isTv) 14.sp else 12.sp,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    if (sourceUrls.size > 1) {
+                        Surface(
+                            color = Color(0x771E293B),
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier.clickable {
+                                currentSourceIndex = (currentSourceIndex + 1) % sourceUrls.size
+                            },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(Icons.Rounded.SwapHoriz, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = request.sources.firstOrNull { it.streamUrl == activeUrl }?.qualityLabel ?: "Source ${currentSourceIndex + 1}",
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Center playback controls
+                Row(
+                    modifier = Modifier.align(Alignment.Center),
+                    horizontalArrangement = Arrangement.spacedBy(if (isTv) 36.dp else 24.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(
+                        onClick = { player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L)) },
+                        modifier = Modifier
+                            .size(if (isTv) 64.dp else 52.dp)
+                            .clip(CircleShape)
+                            .background(Color(0x66000000)),
+                    ) {
+                        Icon(Icons.Rounded.Replay10, "Back 10s", tint = Color.White, modifier = Modifier.size(30.dp))
+                    }
+                    IconButton(
+                        onClick = { if (player.isPlaying) player.pause() else player.play() },
+                        modifier = Modifier
+                            .size(if (isTv) 82.dp else 68.dp)
+                            .clip(CircleShape)
+                            .background(accentColor),
+                    ) {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = "Play/Pause",
+                            tint = Color.White,
+                            modifier = Modifier.size(if (isTv) 44.dp else 36.dp),
+                        )
+                    }
+                    IconButton(
+                        onClick = { player.seekTo((player.currentPosition + 10_000L).coerceAtMost(durationMs.coerceAtLeast(0L))) },
+                        modifier = Modifier
+                            .size(if (isTv) 64.dp else 52.dp)
+                            .clip(CircleShape)
+                            .background(Color(0x66000000)),
+                    ) {
+                        Icon(Icons.Rounded.Forward10, "Forward 10s", tint = Color.White, modifier = Modifier.size(30.dp))
+                    }
+                }
+
+                // Bottom scrubber & actions
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = if (isTv) 36.dp else 20.dp, vertical = if (isTv) 28.dp else 20.dp),
+                ) {
+                    Slider(
+                        value = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f,
+                        onValueChange = { frac ->
+                            if (durationMs > 0L) player.seekTo((frac * durationMs).toLong())
+                        },
+                        colors = SliderDefaults.colors(
+                            thumbColor = Color.White,
+                            activeTrackColor = accentColor,
+                            inactiveTrackColor = Color.White.copy(alpha = 0.25f),
+                        ),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "${formatTime(positionMs)} / ${formatTime(durationMs)}",
+                            color = Color.White.copy(alpha = 0.9f),
+                            fontSize = 13.sp,
+                        )
+                        Spacer(Modifier.weight(1f))
+                        IconButton(onClick = {
+                            subtitlesEnabled = !subtitlesEnabled
+                            player.trackSelectionParameters = player.trackSelectionParameters
+                                .buildUpon()
+                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !subtitlesEnabled)
+                                .build()
+                        }) {
+                            Icon(
+                                Icons.Rounded.Subtitles,
+                                contentDescription = "Subtitles",
+                                tint = if (subtitlesEnabled) accentColor else Color.White.copy(alpha = 0.5f),
+                            )
+                        }
+                        if (request.nextEpisode != null && onNextEpisode != null) {
+                            val nextEp = request.nextEpisode
+                            if (nextEp != null) {
+                                Spacer(Modifier.width(8.dp))
+                                Surface(
+                                    color = Color.White,
+                                    shape = RoundedCornerShape(50),
+                                    modifier = Modifier.clickable { onNextEpisode() },
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Icon(Icons.Rounded.SkipNext, null, tint = Color.Black, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(
+                                            text = "Next E${nextEp.episodeNumber}",
+                                            color = Color.Black,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.sp,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(UnstableApi::class)
+private fun buildExoPlayer(context: Context): ExoPlayer {
+    val okHttp = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .build()
+    val dataSourceFactory = OkHttpDataSource.Factory(okHttp)
+        .setUserAgent("MonkeyballzTV-Android-VOD/1.0")
+    val renderersFactory = DefaultRenderersFactory(context)
+        .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+    return ExoPlayer.Builder(context, renderersFactory)
+        .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+        .build()
+}
+
+private fun formatTime(ms: Long): String {
+    val totalSec = (ms / 1000L).coerceAtLeast(0L)
+    val h = totalSec / 3600L
+    val m = (totalSec % 3600L) / 60L
+    val s = totalSec % 60L
+    return if (h > 0) String.format("%d:%02d:%02d", h, m, s) else String.format("%02d:%02d", m, s)
+}

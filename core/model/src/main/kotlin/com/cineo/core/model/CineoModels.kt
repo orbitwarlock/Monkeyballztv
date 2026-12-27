@@ -1,0 +1,211 @@
+package com.cineo.core.model
+
+import kotlinx.serialization.Serializable
+
+@Serializable
+enum class CineoThemeId(val displayName: String, val subtitle: String, val isDark: Boolean) {
+    DARK_CINEMA("Dark Cinema", "Obsidian glow & electric blue", true),
+    AMOLED_BLACK("AMOLED Black", "True black for OLED screens", true),
+    MIDNIGHT_SLATE("Midnight Slate", "Deep teal slate & amber", true),
+    LIGHT_EDITORIAL("Light Editorial", "Clean white discovery mode", false),
+}
+
+@Serializable
+enum class MediaKind { MOVIE, SERIES }
+
+@Serializable
+data class PlaylistAccount(
+    val id: String,
+    val name: String,
+    val serverUrl: String,
+    val username: String,
+    val password: String,
+    val isDemo: Boolean = false,
+    val status: String = "Active",
+    val expiresAt: Long? = null,
+    val maxConnections: Int = 1,
+    val activeConnections: Int = 0,
+    val movieCount: Int = 0,
+    val seriesCount: Int = 0,
+    val lastSyncedAt: Long = 0L,
+)
+
+@Serializable
+data class VodCategory(
+    val id: String,
+    val playlistId: String,
+    val kind: MediaKind,
+    val name: String,
+    val cleanName: String,
+)
+
+@Serializable
+data class VodSourceOption(
+    val playlistId: String,
+    val playlistName: String,
+    val streamId: String,
+    val containerExtension: String,
+    val streamUrl: String,
+    val qualityLabel: String = "HD",
+)
+
+@Serializable
+data class VodItem(
+    val id: String, // unique key: "$playlistId:${kind.name}:$remoteId"
+    val remoteId: String,
+    val playlistId: String,
+    val playlistName: String,
+    val kind: MediaKind,
+    val rawTitle: String,
+    val cleanTitle: String,
+    val year: Int? = null,
+    val categoryId: String = "",
+    val categoryName: String = "",
+    val posterUrl: String? = null,
+    val backdropUrl: String? = null,
+    val rating: Double? = null,
+    val ratingSource: String? = null,
+    val genres: List<String> = emptyList(),
+    val overview: String = "",
+    val cast: List<String> = emptyList(),
+    val director: String = "",
+    val durationMinutes: Int? = null,
+    val contentRating: String = "",
+    val trailerUrl: String? = null,
+    val qualityTag: String = "",
+    val containerExtension: String = "mp4",
+    val streamUrl: String = "",
+    val addedAt: Long = 0L,
+    val isNew: Boolean = false,
+    val seasonCount: Int = 0,
+    val metadataSource: String = "Xtream",
+    val alternateSources: List<VodSourceOption> = emptyList(),
+    val accentHex: Long = 0xFF1E3A8A,
+    val secondaryAccentHex: Long = 0xFF312E81,
+    val canonicalMergeKey: String = "",
+    val isInWatchlist: Boolean = false,
+    val progress: WatchProgress? = null,
+) {
+    val mergeKey: String
+        get() = canonicalMergeKey.ifBlank { TitleCleaner.normalizeKey(cleanTitle, year, kind) }
+}
+
+@Serializable
+data class VodEpisode(
+    val id: String,
+    val seriesItemId: String,
+    val remoteEpisodeId: String,
+    val seasonNumber: Int,
+    val episodeNumber: Int,
+    val title: String,
+    val overview: String = "",
+    val stillUrl: String? = null,
+    val durationMinutes: Int? = null,
+    val airDate: String = "",
+    val containerExtension: String = "mp4",
+    val streamUrl: String = "",
+    val progress: WatchProgress? = null,
+)
+
+@Serializable
+data class WatchProgress(
+    val mediaKey: String, // movie mergeKey or "$seriesMergeKey:S$s:E$e"
+    val itemId: String,
+    val episodeId: String? = null,
+    val kind: MediaKind,
+    val title: String,
+    val subtitle: String = "",
+    val artworkUrl: String? = null,
+    val positionMs: Long,
+    val durationMs: Long,
+    val completed: Boolean = false,
+    val updatedAt: Long = System.currentTimeMillis(),
+) {
+    val fraction: Float
+        get() = if (durationMs <= 0L) 0f else (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+
+    val remainingLabel: String
+        get() {
+            val remainingMin = ((durationMs - positionMs).coerceAtLeast(0L) / 60_000L)
+            return when {
+                completed -> "Watched"
+                remainingMin >= 60 -> "${remainingMin / 60}h ${remainingMin % 60}m left"
+                remainingMin > 0 -> "${remainingMin}m left"
+                else -> "Starting"
+            }
+        }
+}
+
+@Serializable
+data class MetadataEnrichment(
+    val mergeKey: String,
+    val source: String, // "TMDB", "TVMaze", "iTunes", "OMDb", "Xtream"
+    val title: String? = null,
+    val overview: String? = null,
+    val posterUrl: String? = null,
+    val backdropUrl: String? = null,
+    val rating: Double? = null,
+    val ratingSource: String? = null,
+    val genres: List<String> = emptyList(),
+    val cast: List<String> = emptyList(),
+    val contentRating: String = "",
+    val year: Int? = null,
+    val durationMinutes: Int? = null,
+    val trailerUrl: String? = null,
+    val updatedAt: Long = System.currentTimeMillis(),
+)
+
+@Serializable
+data class AppSettings(
+    val themeId: CineoThemeId = CineoThemeId.DARK_CINEMA,
+    val activePlaylistId: String? = null, // null = All Playlists
+    val enableTvMazeEnrichment: Boolean = true,
+    val enableItunesEnrichment: Boolean = true,
+    val tmdbApiKey: String = "",
+    val omdbApiKey: String = "",
+    val traktClientId: String = "",
+    val traktClientSecret: String = "",
+    val traktAccessToken: String = "",
+    val traktRefreshToken: String = "",
+    val traktUsername: String = "",
+    val autoPlayNextEpisode: Boolean = true,
+    val preferHardwareDecoder: Boolean = true,
+    val preferredSubtitleLang: String = "en",
+    val lastSyncMessage: String = "Local catalog ready",
+    val lastSyncedAt: Long = 0L,
+)
+
+@Serializable
+data class SyncBundle(
+    val version: Int = 1,
+    val exportedAt: Long = System.currentTimeMillis(),
+    val appName: String = "Monkeyballz TV",
+    val playlists: List<PlaylistAccount> = emptyList(),
+    val watchlistKeys: List<String> = emptyList(),
+    val progressList: List<WatchProgress> = emptyList(),
+    val themeId: CineoThemeId = CineoThemeId.DARK_CINEMA,
+)
+
+@Serializable
+data class TraktDeviceCode(
+    val deviceCode: String,
+    val userCode: String,
+    val verificationUrl: String,
+    val expiresIn: Int,
+    val interval: Int,
+)
+
+@Serializable
+data class PlaybackRequest(
+    val itemId: String,
+    val episodeId: String? = null,
+    val title: String,
+    val subtitle: String,
+    val streamUrl: String,
+    val startPositionMs: Long,
+    val mediaKey: String,
+    val kind: MediaKind,
+    val artworkUrl: String?,
+    val sources: List<VodSourceOption> = emptyList(),
+    val nextEpisode: VodEpisode? = null,
+)

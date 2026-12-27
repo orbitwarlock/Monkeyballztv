@@ -1,0 +1,429 @@
+package com.cineo.mobile.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import com.cineo.core.data.CineoRepository
+import com.cineo.core.data.CineoSnapshot
+import com.cineo.core.model.AppSettings
+import com.cineo.core.model.CineoThemeId
+import com.cineo.core.model.TraktDeviceCode
+import com.cineo.mobile.ui.theme.LocalCineoPalette
+import com.cineo.mobile.ui.theme.paletteFor
+import kotlinx.coroutines.launch
+
+@Composable
+fun MobileSettingsScreen(
+    repository: CineoRepository,
+    snapshot: CineoSnapshot,
+    settings: AppSettings,
+    onBack: () -> Unit,
+) {
+    val palette = LocalCineoPalette.current
+    val scope = rememberCoroutineScope()
+
+    var showAddPlaylist by remember { mutableStateOf(false) }
+    var showExportJson by remember { mutableStateOf<String?>(null) }
+    var showImportJson by remember { mutableStateOf(false) }
+    var traktDeviceCode by remember { mutableStateOf<TraktDeviceCode?>(null) }
+    var feedback by remember { mutableStateOf<String?>(null) }
+
+    var tmdbKey by remember(settings.tmdbApiKey) { mutableStateOf(settings.tmdbApiKey) }
+    var omdbKey by remember(settings.omdbApiKey) { mutableStateOf(settings.omdbApiKey) }
+    var traktId by remember(settings.traktClientId) { mutableStateOf(settings.traktClientId) }
+    var traktSecret by remember(settings.traktClientSecret) { mutableStateOf(settings.traktClientSecret) }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.background),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = palette.textPrimary)
+                }
+                Text("Settings, Metadata & Sync", color = palette.textPrimary, fontSize = 20.sp, fontWeight = FontWeight.Black)
+            }
+            feedback?.let { msg ->
+                Surface(color = palette.accent.copy(alpha = 0.16f), shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    Text(msg, color = palette.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(10.dp))
+                }
+            }
+        }
+
+        // Theme Picker
+        item {
+            SettingsCard("Theme", Icons.Rounded.Palette) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CineoThemeId.entries.forEach { theme ->
+                        val preview = paletteFor(theme)
+                        val selected = settings.themeId == theme
+                        Surface(
+                            color = if (selected) palette.accent.copy(alpha = 0.15f) else palette.surfaceElevated,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(if (selected) 1.5.dp else 0.5.dp, if (selected) palette.accent else palette.border),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { scope.launch { repository.setTheme(theme) } },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .background(preview.background)
+                                        .border(2.dp, preview.accent, CircleShape),
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(theme.displayName, color = palette.textPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                    Text(theme.subtitle, color = palette.textSecondary, fontSize = 11.sp)
+                                }
+                                if (selected) Text("Active", color = palette.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Xtream Codes IPTV Playlists
+        item {
+            SettingsCard("Xtream Codes Playlists (VOD Only)", Icons.Rounded.Refresh) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    snapshot.playlists.forEach { pl ->
+                        Surface(
+                            color = palette.surfaceElevated,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(pl.name, color = palette.textPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                    Text("${pl.movieCount} Movies • ${pl.seriesCount} Series • ${pl.status}", color = palette.textSecondary, fontSize = 11.sp)
+                                }
+                                IconButton(onClick = {
+                                    scope.launch {
+                                        val res = repository.refreshPlaylist(pl.id)
+                                        feedback = if (res.isSuccess) "Refreshed ${pl.name}" else res.exceptionOrNull()?.message
+                                    }
+                                }) {
+                                    Icon(Icons.Rounded.Refresh, "Refresh", tint = palette.accent)
+                                }
+                                if (!pl.isDemo) {
+                                    IconButton(onClick = { scope.launch { repository.removePlaylist(pl.id) } }) {
+                                        Icon(Icons.Rounded.Delete, "Delete", tint = Color(0xFFEF4444))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Button(
+                        onClick = { showAddPlaylist = true },
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Rounded.Add, null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Add Xtream Login")
+                    }
+                }
+            }
+        }
+
+        // Free Metadata Sources
+        item {
+            SettingsCard("Free Metadata Sources", Icons.Rounded.AutoAwesome) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ToggleRow(
+                        title = "TVMaze API (Free, No Key)",
+                        subtitle = "HD TV series posters, summaries, ratings & genres",
+                        checked = settings.enableTvMazeEnrichment,
+                        onCheckedChange = { checked -> scope.launch { repository.updateSettings { it.copy(enableTvMazeEnrichment = checked) } } },
+                    )
+                    ToggleRow(
+                        title = "iTunes Search API (Free, No Key)",
+                        subtitle = "Movie artwork, genres, advisory ratings & previews",
+                        checked = settings.enableItunesEnrichment,
+                        onCheckedChange = { checked -> scope.launch { repository.updateSettings { it.copy(enableItunesEnrichment = checked) } } },
+                    )
+                    OutlinedTextField(
+                        value = tmdbKey,
+                        onValueChange = { tmdbKey = it },
+                        label = { Text("TMDB API Key (Optional, Free)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = omdbKey,
+                        onValueChange = { omdbKey = it },
+                        label = { Text("OMDb API Key (Optional, Free)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                scope.launch {
+                                    repository.updateSettings { it.copy(tmdbApiKey = tmdbKey.trim(), omdbApiKey = omdbKey.trim()) }
+                                    feedback = "Metadata keys saved"
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Save Keys") }
+                        Button(
+                            onClick = {
+                                scope.launch {
+                                    val count = repository.enrichVisibleCatalog(12)
+                                    feedback = "Enriched $count title(s) from free sources"
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.accentGlow),
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Enrich Now") }
+                    }
+                }
+            }
+        }
+
+        // Cross-Device Sync (Trakt.tv + JSON Bundle)
+        item {
+            SettingsCard("Cross-Device Sync (Phone ↔ TV)", Icons.Rounded.Sync) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = if (settings.traktUsername.isNotBlank()) "Connected to Trakt as ${settings.traktUsername}" else settings.lastSyncMessage,
+                        color = palette.textSecondary,
+                        fontSize = 12.sp,
+                    )
+                    OutlinedTextField(
+                        value = traktId,
+                        onValueChange = { traktId = it },
+                        label = { Text("Trakt Client ID (Free App)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = traktSecret,
+                        onValueChange = { traktSecret = it },
+                        label = { Text("Trakt Client Secret") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                scope.launch {
+                                    val res = repository.startTraktDeviceAuth(traktId.trim())
+                                    res.onSuccess { traktDeviceCode = it }
+                                    res.onFailure { feedback = it.message }
+                                }
+                            },
+                            enabled = traktId.isNotBlank(),
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Connect Trakt") }
+                        Button(
+                            onClick = {
+                                scope.launch {
+                                    val res = repository.syncWithTraktNow()
+                                    feedback = res.getOrElse { it.message ?: "Sync failed" }
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Sync Trakt") }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { scope.launch { showExportJson = repository.exportSyncBundle() } },
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.surfaceElevated),
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Export Sync JSON", color = palette.textPrimary) }
+                        Button(
+                            onClick = { showImportJson = true },
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.surfaceElevated),
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Import Sync JSON", color = palette.textPrimary) }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showAddPlaylist) {
+        var name by remember { mutableStateOf("") }
+        var server by remember { mutableStateOf("") }
+        var user by remember { mutableStateOf("") }
+        var pass by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showAddPlaylist = false },
+            title = { Text("Add Xtream Codes Login") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Playlist Name") }, singleLine = true)
+                    OutlinedTextField(value = server, onValueChange = { server = it }, label = { Text("Server URL (http://host:port)") }, singleLine = true)
+                    OutlinedTextField(value = user, onValueChange = { user = it }, label = { Text("Username") }, singleLine = true)
+                    OutlinedTextField(value = pass, onValueChange = { pass = it }, label = { Text("Password") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showAddPlaylist = false
+                    scope.launch {
+                        val res = repository.addOrSyncPlaylist(name, server, user, pass)
+                        feedback = res.fold(
+                            onSuccess = { "Synced ${it.movieCount} movies & ${it.seriesCount} series" },
+                            onFailure = { it.message ?: "Login failed" },
+                        )
+                    }
+                }) { Text("Login & Sync") }
+            },
+            dismissButton = { TextButton(onClick = { showAddPlaylist = false }) { Text("Cancel") } },
+        )
+    }
+
+    traktDeviceCode?.let { code ->
+        AlertDialog(
+            onDismissRequest = { traktDeviceCode = null },
+            title = { Text("Authorize Trakt.tv") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Visit ${code.verificationUrl} and enter code:")
+                    Text(code.userCode, fontSize = 24.sp, fontWeight = FontWeight.Black, color = palette.accent)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        val res = repository.completeTraktDeviceAuth(traktId.trim(), traktSecret.trim(), code.deviceCode)
+                        res.onSuccess { user ->
+                            if (user != null) {
+                                feedback = "Connected to Trakt as $user"
+                                traktDeviceCode = null
+                            } else {
+                                feedback = "Still waiting for authorization..."
+                            }
+                        }.onFailure { feedback = it.message }
+                    }
+                }) { Text("I Authorized It") }
+            },
+            dismissButton = { TextButton(onClick = { traktDeviceCode = null }) { Text("Close") } },
+        )
+    }
+
+    showExportJson?.let { jsonText ->
+        AlertDialog(
+            onDismissRequest = { showExportJson = null },
+            title = { Text("Sync Bundle JSON") },
+            text = {
+                OutlinedTextField(value = jsonText, onValueChange = {}, readOnly = true, maxLines = 8)
+            },
+            confirmButton = { TextButton(onClick = { showExportJson = null }) { Text("Done") } },
+        )
+    }
+
+    if (showImportJson) {
+        var raw by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showImportJson = false },
+            title = { Text("Import Sync Bundle JSON") },
+            text = { OutlinedTextField(value = raw, onValueChange = { raw = it }, maxLines = 8, placeholder = { Text("Paste exported JSON...") }) },
+            confirmButton = {
+                TextButton(onClick = {
+                    showImportJson = false
+                    scope.launch {
+                        val res = repository.importSyncBundle(raw)
+                        feedback = res.getOrElse { it.message ?: "Import failed" }
+                    }
+                }) { Text("Import") }
+            },
+            dismissButton = { TextButton(onClick = { showImportJson = false }) { Text("Cancel") } },
+        )
+    }
+}
+
+@Composable
+private fun SettingsCard(title: String, icon: androidx.compose.ui.graphics.vector.ImageVector, content: @Composable () -> Unit) {
+    val palette = LocalCineoPalette.current
+    Surface(
+        color = palette.surface,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(0.6.dp, palette.border),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(icon, null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(title, color = palette.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            }
+            content()
+        }
+    }
+}
+
+@Composable
+private fun ToggleRow(title: String, subtitle: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    val palette = LocalCineoPalette.current
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text(subtitle, color = palette.textSecondary, fontSize = 11.sp)
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
