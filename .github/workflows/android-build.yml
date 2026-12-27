@@ -24,9 +24,10 @@ jobs:
           java-version: '17'
       - name: Install Android API 35 SDK
         run: |
-          echo "ANDROID_HOME=$ANDROID_HOME"
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | head -n 1)
+          if [ -z "$SDKMANAGER" ]; then echo "sdkmanager unavailable"; exit 1; fi
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0"
       - name: Test TitleCleaner
         run: ./gradlew :core:model:testDebugUnitTest --no-daemon --stacktrace
       - name: Build Mobile and TV debug APKs
