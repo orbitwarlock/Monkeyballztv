@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -46,6 +47,7 @@ import com.cineo.core.model.AppSettings
 import com.cineo.core.model.CineoThemeId
 import com.cineo.core.model.MediaKind
 import com.cineo.core.model.TraktDeviceCode
+import com.cineo.core.model.PlaylistAccount
 import com.cineo.core.model.VodItem
 import com.cineo.tv.ui.components.TvFocusButton
 import com.cineo.tv.ui.components.TvPosterCard
@@ -145,6 +147,7 @@ fun TvSettingsScreen(
     var traktId by remember(settings.traktClientId) { mutableStateOf(settings.traktClientId) }
     var traktSecret by remember(settings.traktClientSecret) { mutableStateOf(settings.traktClientSecret) }
     var deviceCode by remember { mutableStateOf<TraktDeviceCode?>(null) }
+    var pendingRemove by remember { mutableStateOf<PlaylistAccount?>(null) }
 
     LazyColumn(
         modifier = Modifier
@@ -209,16 +212,23 @@ fun TvSettingsScreen(
                     Text("Active Playlists: ${snapshot.playlists.joinToString { it.name }}", color = palette.textSecondary, fontSize = 13.sp)
                     snapshot.playlists.forEach { pl ->
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text("${pl.name}: ${pl.movieCount} movies / ${pl.seriesCount} series", modifier = Modifier.weight(1f), color = palette.textPrimary, fontSize = 13.sp)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("${pl.name}: ${pl.movieCount} movies / ${pl.seriesCount} series", color = palette.textPrimary, fontSize = 13.sp)
+                                if (pl.movieSyncWarning.isNotBlank()) Text("Movie sync: ${pl.movieSyncWarning}", color = Color(0xFFF59E0B), fontSize = 12.sp)
+                                if (pl.seriesSyncWarning.isNotBlank()) Text("Series sync: ${pl.seriesSyncWarning}", color = Color(0xFFF59E0B), fontSize = 12.sp)
+                            }
                             TvFocusButton("Refresh") {
                                 scope.launch {
                                     val result = repository.refreshPlaylist(pl.id)
                                     feedback = result.fold({ "Refreshed ${pl.name}" }, { it.message ?: "Refresh failed" })
                                 }
                             }
-                            if (!pl.isDemo) {
-                                TvFocusButton("Remove") { scope.launch { repository.removePlaylist(pl.id); feedback = "Removed ${pl.name}" } }
-                            }
+                            TvFocusButton(if (pl.isDemo) "Delete Demo" else "Remove") { pendingRemove = pl }
+                        }
+                    }
+                    if (settings.demoCatalogDisabled && snapshot.playlists.none { it.isDemo }) {
+                        TvFocusButton("Restore Demo Catalog") {
+                            scope.launch { repository.restoreDemoCatalog(); feedback = "Demo catalog restored" }
                         }
                     }
                     OutlinedTextField(value = playlistName, onValueChange = { playlistName = it }, label = { Text("Playlist Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -230,7 +240,11 @@ fun TvSettingsScreen(
                             scope.launch {
                                 val res = repository.addOrSyncPlaylist(playlistName, serverUrl, username, password)
                                 feedback = res.fold(
-                                    onSuccess = { "Synced ${it.movieCount} movies & ${it.seriesCount} series" },
+                                    onSuccess = {
+                                        "Synced ${it.movieCount} movies & ${it.seriesCount} series" +
+                                            listOf(it.movieSyncWarning, it.seriesSyncWarning).filter { warning -> warning.isNotBlank() }
+                                                .joinToString(" • ", prefix = if (it.movieSyncWarning.isNotBlank() || it.seriesSyncWarning.isNotBlank()) " • " else "")
+                                    },
                                     onFailure = { it.message ?: "Login failed" },
                                 )
                             }
@@ -311,4 +325,22 @@ fun TvSettingsScreen(
             }
         }
     }
+
+    pendingRemove?.let { playlist ->
+        AlertDialog(
+            onDismissRequest = { pendingRemove = null },
+            title = { Text(if (playlist.isDemo) "Delete demo catalog?" else "Remove ${playlist.name}?") },
+            text = { Text(if (playlist.isDemo)
+                "Demo titles and their local progress will be removed and won't return after restarting. You can restore the demo later from Settings."
+                else "Remove this playlist, its titles and local playback progress?") },
+            confirmButton = {
+                TvFocusButton("Confirm Delete") {
+                    pendingRemove = null
+                    scope.launch { repository.removePlaylist(playlist.id); feedback = "Removed ${playlist.name}" }
+                }
+            },
+            dismissButton = { TvFocusButton("Cancel") { pendingRemove = null } },
+        )
+    }
+
 }

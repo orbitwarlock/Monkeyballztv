@@ -32,6 +32,10 @@ data class XtreamCatalogSnapshot(
     val account: PlaylistAccount,
     val categories: List<VodCategory>,
     val items: List<VodItem>,
+    val moviesFetched: Boolean = true,
+    val seriesFetched: Boolean = true,
+    val movieWarning: String? = null,
+    val seriesWarning: String? = null,
 )
 
 data class XtreamSeriesDetails(
@@ -108,8 +112,13 @@ class XtreamClient(
 
         val movieCategoriesJson = getArrayOrEmpty(apiUrl(base, verified.username, verified.password, "get_vod_categories"))
         val seriesCategoriesJson = getArrayOrEmpty(apiUrl(base, verified.username, verified.password, "get_series_categories"))
-        val moviesJson = getArrayOrEmpty(apiUrl(base, verified.username, verified.password, "get_vod_streams"))
-        val seriesJson = getArrayOrEmpty(apiUrl(base, verified.username, verified.password, "get_series"))
+        val movieCategoryIds = movieCategoriesJson.mapNotNull { it.jsonObjectOrNull()?.get("category_id")?.asStringOrNull() }.distinct()
+        // Some providers time out on a full movie catalog but allow category queries.
+        // Report the failure rather than silently pretending the user has zero movies.
+        val movieDownload = downloadCatalog(base, verified.username, verified.password, "get_vod_streams", movieCategoryIds)
+        val seriesDownload = downloadCatalog(base, verified.username, verified.password, "get_series")
+        val moviesJson = movieDownload.items
+        val seriesJson = seriesDownload.items
 
         val categories = buildList {
             movieCategoriesJson.forEach { el ->
@@ -131,16 +140,16 @@ class XtreamClient(
 
         val movies = moviesJson.mapNotNull { el ->
             val obj = el.jsonObjectOrNull() ?: return@mapNotNull null
-            val streamId = obj["stream_id"]?.asStringOrNull() ?: return@mapNotNull null
-            val rawName = obj["name"]?.asStringOrNull() ?: return@mapNotNull null
+            val streamId = (obj["stream_id"] ?: obj["vod_id"] ?: obj["id"])?.asStringOrNull() ?: return@mapNotNull null
+            val rawName = (obj["name"] ?: obj["title"] ?: obj["stream_display_name"])?.asStringOrNull()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
             val cleaned = TitleCleaner.clean(rawName)
-            val ext = obj["container_extension"]?.asStringOrNull()?.ifBlank { "mp4" } ?: "mp4"
+            val ext = containerExtension(obj["container_extension"]?.asStringOrNull())
             val catIdRaw = obj["category_id"]?.asStringOrNull().orEmpty()
             val fullCatId = "${verified.id}:MOVIE:$catIdRaw"
             val addedMs = obj["added"]?.asLongOrNull()?.times(1000L) ?: 0L
             val ratingVal = obj["rating_5based"]?.asDoubleOrNull()?.let { if (it in 0.1..5.0) it * 2.0 else null }
                 ?: obj["rating"]?.asDoubleOrNull()?.takeIf { it > 0.0 }
-            val streamUrl = "$base/movie/${verified.username}/${verified.password}/$streamId.$ext"
+            val streamUrl = buildVodStreamUrl(base, "movie", verified.username, verified.password, streamId, ext)
 
             VodItem(
                 id = "${verified.id}:MOVIE:$streamId",
@@ -150,10 +159,11 @@ class XtreamClient(
                 kind = MediaKind.MOVIE,
                 rawTitle = rawName,
                 cleanTitle = cleaned.title,
-                year = cleaned.year,
+                year = cleaned.year ?: obj["year"]?.asIntOrNull()
+                    ?: obj["releaseDate"]?.asStringOrNull()?.take(4)?.toIntOrNull(),
                 categoryId = fullCatId,
                 categoryName = categoryLookup[fullCatId] ?: "Movies",
-                posterUrl = obj["stream_icon"]?.asStringOrNull()?.takeIf { it.startsWith("http") },
+                posterUrl = normalizeArtworkUrl(base, (obj["stream_icon"] ?: obj["cover"])?.asStringOrNull()),
                 backdropUrl = null,
                 rating = ratingVal,
                 ratingSource = if (ratingVal != null) "Xtream" else null,
@@ -217,17 +227,18 @@ class XtreamClient(
             )
         }
 
-        val updatedAccount = verified.copy(
-            movieCount = movies.size,
-            seriesCount = series.size,
-            lastSyncedAt = now,
-        )
+        val movieParseWarning = if (moviesJson.isNotEmpty() && movies.isEmpty()) "Movie entries were returned but did not contain usable IDs/titles" else null
+        val seriesParseWarning = if (seriesJson.isNotEmpty() && series.isEmpty()) "Series entries were returned but did not contain usable IDs/titles" else null
+        val movieWarning = movieParseWarning ?: movieDownload.warning
+        val seriesWarning = seriesParseWarning ?: seriesDownload.warning
+        val moviesFetched = movieDownload.fetched && movieParseWarning == null
+        val seriesFetched = seriesDownload.fetched && seriesParseWarning == null
+        val updatedAccount = verified.copy(movieCount = movies.size, seriesCount = series.size, lastSyncedAt = now,
+            movieSyncWarning = movieWarning.orEmpty(), seriesSyncWarning = seriesWarning.orEmpty())
 
-        XtreamCatalogSnapshot(
-            account = updatedAccount,
-            categories = categories,
-            items = movies + series,
-        )
+        XtreamCatalogSnapshot(account = updatedAccount, categories = categories, items = movies + series,
+            moviesFetched = moviesFetched, seriesFetched = seriesFetched,
+            movieWarning = movieWarning, seriesWarning = seriesWarning)
     }
 
     suspend fun fetchMovieDetails(account: PlaylistAccount, vodId: String): XtreamMovieDetails? = withContext(Dispatchers.IO) {
@@ -303,7 +314,7 @@ class XtreamClient(
                             durationMinutes = durationMin,
                             airDate = epInfo?.get("releasedate")?.asStringOrNull().orEmpty(),
                             containerExtension = ext,
-                            streamUrl = "$base/series/${account.username}/${account.password}/$epId.$ext",
+                            streamUrl = buildVodStreamUrl(base, "series", account.username, account.password, epId, ext),
                         )
                     )
                 }
@@ -338,10 +349,101 @@ class XtreamClient(
         }.build().toString()
     }
 
-    private fun getArrayOrEmpty(url: String): JsonArray {
-        val body = runCatching { getString(url) }.getOrNull()?.trim().orEmpty()
-        if (body.isEmpty() || !body.startsWith("[")) return JsonArray(emptyList())
-        return runCatching { json.parseToJsonElement(body).jsonArray }.getOrDefault(JsonArray(emptyList()))
+    private data class CatalogDownload(val items: JsonArray, val fetched: Boolean, val warning: String? = null)
+
+    private fun downloadCatalog(
+        base: String, user: String, pass: String, action: String, categoryIds: List<String> = emptyList(),
+    ): CatalogDownload {
+        val primary = runCatching { getCatalogArray(apiUrl(base, user, pass, action), action) }
+        val list = primary.getOrNull()
+        if (list != null && list.isNotEmpty()) return CatalogDownload(list, true)
+
+        if (action == "get_vod_streams" && categoryIds.isNotEmpty()) {
+            val collected = ArrayList<JsonElement>()
+            var succeeded = 0
+            var failed = 0
+            categoryIds.forEach { categoryId ->
+                val categoryUrl = apiUrl(base, user, pass, action) + "&category_id=" +
+                    java.net.URLEncoder.encode(categoryId, "UTF-8")
+                val response = runCatching { getCatalogArray(categoryUrl, action) }
+                if (response.isSuccess) {
+                    succeeded++
+                    collected.addAll(response.getOrThrow())
+                } else failed++
+            }
+            if (collected.isNotEmpty()) {
+                return CatalogDownload(JsonArray(collected.distinctBy { element ->
+                    element.jsonObjectOrNull()?.let { (it["stream_id"] ?: it["vod_id"] ?: it["id"])?.asStringOrNull() }
+                        ?: element.toString()
+                }), true, if (failed > 0) "Movies partially loaded: $failed categories failed; refresh to retry" else null)
+            }
+            if (succeeded > 0 && failed == 0 && primary.isSuccess) {
+                return CatalogDownload(JsonArray(emptyList()), true, "No movies returned from $succeeded VOD categories")
+            }
+            return CatalogDownload(JsonArray(emptyList()), false,
+                "Movies unavailable: full catalog failed or returned no entries; $failed category requests failed")
+        }
+        if (primary.isFailure) {
+            val cause = primary.exceptionOrNull()
+            val detail = when (cause) {
+                is java.net.SocketTimeoutException -> "request timed out"
+                is IOException -> cause.message?.take(120) ?: "network error"
+                else -> "unexpected provider response"
+            }
+            return CatalogDownload(JsonArray(emptyList()), false, "$action failed ($detail). Retry from Settings")
+        }
+        return CatalogDownload(JsonArray(emptyList()), true,
+            if (action == "get_vod_streams") "Provider returned no movies; verify movie VOD access with your provider" else null)
+    }
+
+    /** Supports standard JSON arrays and a few common Xtream-compatible wrappers. */
+    private fun getCatalogArray(url: String, action: String): JsonArray {
+        val body = getString(url).trim()
+        if (body.isBlank()) throw IOException("Empty $action response")
+        val parsed = try { json.parseToJsonElement(body) }
+            catch (_: Exception) { throw IOException("Invalid JSON returned for $action") }
+        if (parsed is JsonArray) return parsed
+        if (parsed is JsonObject) {
+            val knownKeys = when (action) {
+                "get_vod_streams" -> listOf("vod_streams", "movies", "streams", "results", "data")
+                "get_series" -> listOf("series", "shows", "results", "data")
+                else -> listOf("categories", "results", "data")
+            }
+            knownKeys.forEach { key ->
+                val value = parsed[key]
+                if (value is JsonArray) return value
+                if (value is JsonObject) {
+                    knownKeys.forEach { nested ->
+                        val nestedValue = value[nested]
+                        if (nestedValue is JsonArray) return nestedValue
+                    }
+                }
+            }
+        }
+        throw IOException("Unexpected $action response format (expected a VOD array)")
+    }
+
+    private fun getArrayOrEmpty(url: String): JsonArray =
+        runCatching { getCatalogArray(url, "categories") }.getOrElse { JsonArray(emptyList()) }
+
+    private fun containerExtension(value: String?): String =
+        value?.trim()?.trimStart('.')?.lowercase()?.takeIf { it.matches(Regex("[a-z0-9]{2,8}")) } ?: "mp4"
+
+    private fun buildVodStreamUrl(base: String, path: String, user: String, pass: String, id: String, ext: String): String =
+        (base + "/").toHttpUrlOrNull()?.newBuilder()
+            ?.addPathSegment(path)?.addPathSegment(user)?.addPathSegment(pass)
+            ?.addPathSegment("$id.$ext")?.build()?.toString()
+            ?: "$base/$path/$user/$pass/$id.$ext"
+
+    private fun normalizeArtworkUrl(base: String, url: String?): String? {
+        val image = url?.trim().orEmpty()
+        return when {
+            image.isBlank() -> null
+            image.startsWith("http://") || image.startsWith("https://") -> image
+            image.startsWith("//") -> "${base.substringBefore(':')}:$image"
+            image.startsWith("/") -> "$base$image"
+            else -> null
+        }
     }
 
     private fun getString(url: String): String {
@@ -381,7 +483,7 @@ class XtreamClient(
 
         fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(120, TimeUnit.SECONDS)
             .followRedirects(true)
             .build()
     }

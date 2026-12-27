@@ -56,6 +56,7 @@ import com.cineo.core.data.CineoSnapshot
 import com.cineo.core.model.AppSettings
 import com.cineo.core.model.CineoThemeId
 import com.cineo.core.model.TraktDeviceCode
+import com.cineo.core.model.PlaylistAccount
 import com.cineo.mobile.ui.theme.LocalCineoPalette
 import com.cineo.mobile.ui.theme.paletteFor
 import kotlinx.coroutines.launch
@@ -75,6 +76,7 @@ fun MobileSettingsScreen(
     var showImportJson by remember { mutableStateOf(false) }
     var traktDeviceCode by remember { mutableStateOf<TraktDeviceCode?>(null) }
     var feedback by remember { mutableStateOf<String?>(null) }
+    var pendingRemove by remember { mutableStateOf<PlaylistAccount?>(null) }
 
     var tmdbKey by remember(settings.tmdbApiKey) { mutableStateOf(settings.tmdbApiKey) }
     var omdbKey by remember(settings.omdbApiKey) { mutableStateOf(settings.omdbApiKey) }
@@ -155,6 +157,12 @@ fun MobileSettingsScreen(
                                 Column(Modifier.weight(1f)) {
                                     Text(pl.name, color = palette.textPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                                     Text("${pl.movieCount} Movies • ${pl.seriesCount} Series • ${pl.status}", color = palette.textSecondary, fontSize = 11.sp)
+                                    if (pl.movieSyncWarning.isNotBlank()) {
+                                        Text("Movie sync: ${pl.movieSyncWarning}", color = Color(0xFFF59E0B), fontSize = 11.sp)
+                                    }
+                                    if (pl.seriesSyncWarning.isNotBlank()) {
+                                        Text("Series sync: ${pl.seriesSyncWarning}", color = Color(0xFFF59E0B), fontSize = 11.sp)
+                                    }
                                 }
                                 IconButton(onClick = {
                                     scope.launch {
@@ -164,13 +172,17 @@ fun MobileSettingsScreen(
                                 }) {
                                     Icon(Icons.Rounded.Refresh, "Refresh", tint = palette.accent)
                                 }
-                                if (!pl.isDemo) {
-                                    IconButton(onClick = { scope.launch { repository.removePlaylist(pl.id) } }) {
-                                        Icon(Icons.Rounded.Delete, "Delete", tint = Color(0xFFEF4444))
-                                    }
+                                IconButton(onClick = { pendingRemove = pl }) {
+                                    Icon(Icons.Rounded.Delete, if (pl.isDemo) "Delete demo catalog" else "Delete playlist", tint = Color(0xFFEF4444))
                                 }
                             }
                         }
+                    }
+                    if (settings.demoCatalogDisabled && snapshot.playlists.none { it.isDemo }) {
+                        Text("Demo catalog is disabled and won't return automatically.", color = palette.textSecondary, fontSize = 11.sp)
+                        Button(onClick = { scope.launch { repository.restoreDemoCatalog(); feedback = "Demo catalog restored" } },
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.surfaceElevated),
+                            modifier = Modifier.fillMaxWidth()) { Text("Restore Demo Catalog", color = palette.textPrimary) }
                     }
                     Button(
                         onClick = { showAddPlaylist = true },
@@ -304,6 +316,23 @@ fun MobileSettingsScreen(
         }
     }
 
+    pendingRemove?.let { playlist ->
+        AlertDialog(
+            onDismissRequest = { pendingRemove = null },
+            title = { Text(if (playlist.isDemo) "Remove demo catalog?" else "Remove ${playlist.name}?") },
+            text = { Text(if (playlist.isDemo)
+                "This removes demo movies, shows, episodes and their local progress. The demo will stay deleted on restart; you can restore it from Settings. Your Xtream playlists won't be affected."
+                else "This deletes this playlist's local catalog and progress. Other playlists won't be affected.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingRemove = null
+                    scope.launch { repository.removePlaylist(playlist.id); feedback = "Removed ${playlist.name}" }
+                }) { Text("Delete", color = Color(0xFFEF4444)) }
+            },
+            dismissButton = { TextButton(onClick = { pendingRemove = null }) { Text("Cancel") } },
+        )
+    }
+
     if (showAddPlaylist) {
         var name by remember { mutableStateOf("") }
         var server by remember { mutableStateOf("") }
@@ -326,7 +355,11 @@ fun MobileSettingsScreen(
                     scope.launch {
                         val res = repository.addOrSyncPlaylist(name, server, user, pass)
                         feedback = res.fold(
-                            onSuccess = { "Synced ${it.movieCount} movies & ${it.seriesCount} series" },
+                            onSuccess = {
+                                "Synced ${it.movieCount} movies & ${it.seriesCount} series" +
+                                    listOf(it.movieSyncWarning, it.seriesSyncWarning).filter { warning -> warning.isNotBlank() }
+                                        .joinToString(" • ", prefix = if (it.movieSyncWarning.isNotBlank() || it.seriesSyncWarning.isNotBlank()) " • " else "")
+                            },
                             onFailure = { it.message ?: "Login failed" },
                         )
                     }

@@ -55,18 +55,29 @@ class CineoRepository private constructor(context: Context) {
 
     suspend fun initialize() = withContext(Dispatchers.IO) {
         mutex.withLock {
-            if (db.getPlaylists().isEmpty()) {
-                val demoAccount = DemoCatalogSeeder.playlist()
-                val demoCategories = DemoCatalogSeeder.categories()
-                val demoItems = DemoCatalogSeeder.items()
-                db.replacePlaylistCatalog(demoAccount, demoCategories, demoItems)
-                demoItems.filter { it.kind == MediaKind.SERIES }.forEach { series ->
-                    db.replaceEpisodes(series.id, DemoCatalogSeeder.episodesFor(series.id))
-                }
-                DemoCatalogSeeder.initialProgress().forEach(db::upsertProgress)
-                DemoCatalogSeeder.initialWatchlistKeys().forEach { db.setInWatchlist(it, true) }
+            if (db.getPlaylists().isEmpty() && !settings.first().demoCatalogDisabled) {
+                seedDemoCatalogLocked()
             }
             reloadLocked()
+        }
+    }
+
+    private fun seedDemoCatalogLocked() {
+        val account = DemoCatalogSeeder.playlist()
+        val items = DemoCatalogSeeder.items()
+        db.replacePlaylistCatalog(account, DemoCatalogSeeder.categories(), items)
+        items.filter { it.kind == MediaKind.SERIES }.forEach { series ->
+            db.replaceEpisodes(series.id, DemoCatalogSeeder.episodesFor(series.id))
+        }
+        DemoCatalogSeeder.initialProgress().forEach(db::upsertProgress)
+        DemoCatalogSeeder.initialWatchlistKeys().forEach { db.setInWatchlist(it, true) }
+    }
+
+    suspend fun restoreDemoCatalog() = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            settingsStore.update { it.copy(demoCatalogDisabled = false) }
+            if (db.getPlaylists().none { it.isDemo }) seedDemoCatalogLocked()
+            reloadLocked("Demo catalog restored")
         }
     }
 
@@ -102,16 +113,32 @@ class CineoRepository private constructor(context: Context) {
             _snapshot.value = _snapshot.value.copy(isLoading = true, statusMessage = "Syncing ${account.name} VOD...")
             val snap = xtreamClient.syncVodCatalog(account)
             mutex.withLock {
-                db.replacePlaylistCatalog(snap.account, snap.categories, snap.items)
+                // Never wipe a previously working catalog because a single endpoint
+                // timed out, returned HTML, or supplied incompatible JSON.
+                val priorItems = db.getVodItems(account.id)
+                val priorCategories = db.getCategories(account.id)
+                val keepMovies = if (!snap.moviesFetched) priorItems.filter { it.kind == MediaKind.MOVIE } else emptyList()
+                val keepShows = if (!snap.seriesFetched) priorItems.filter { it.kind == MediaKind.SERIES } else emptyList()
+                val keepMovieCategories = if (!snap.moviesFetched) priorCategories.filter { it.kind == MediaKind.MOVIE } else emptyList()
+                val keepSeriesCategories = if (!snap.seriesFetched) priorCategories.filter { it.kind == MediaKind.SERIES } else emptyList()
+                val warning = listOfNotNull(snap.movieWarning, snap.seriesWarning).joinToString(" • ")
+                val savedAccount = snap.account.copy(
+                    movieCount = if (snap.moviesFetched) snap.account.movieCount else keepMovies.size,
+                    seriesCount = if (snap.seriesFetched) snap.account.seriesCount else keepShows.size,
+                    movieSyncWarning = snap.movieWarning.orEmpty(),
+                    seriesSyncWarning = snap.seriesWarning.orEmpty(),
+                )
+                db.replacePlaylistCatalog(savedAccount,
+                    (snap.categories + keepMovieCategories + keepSeriesCategories).distinctBy { it.id },
+                    snap.items + keepMovies + keepShows)
+                val summary = "Synced ${savedAccount.movieCount} movies & ${savedAccount.seriesCount} series from ${savedAccount.name}"
                 settingsStore.update {
-                    it.copy(
-                        lastSyncMessage = "Synced ${snap.account.movieCount} movies & ${snap.account.seriesCount} series from ${snap.account.name}",
-                        lastSyncedAt = System.currentTimeMillis(),
-                    )
+                    it.copy(lastSyncMessage = if (warning.isBlank()) summary else "$summary • $warning",
+                        lastSyncedAt = System.currentTimeMillis())
                 }
-                reloadLocked(statusMessage = "Synced ${snap.account.name}")
+                reloadLocked(statusMessage = if (warning.isBlank()) summary else "$summary • $warning")
             }
-            snap.account
+            db.getPlaylists().first { it.id == account.id }
         }.onFailure { err ->
             _snapshot.value = _snapshot.value.copy(isLoading = false, statusMessage = err.message ?: "Sync failed")
         }
@@ -128,12 +155,16 @@ class CineoRepository private constructor(context: Context) {
 
     suspend fun removePlaylist(playlistId: String) = withContext(Dispatchers.IO) {
         mutex.withLock {
+            val account = db.getPlaylists().firstOrNull { it.id == playlistId } ?: return@withLock
+            if (account.isDemo) {
+                settingsStore.update { it.copy(demoCatalogDisabled = true) }
+            }
             db.deletePlaylist(playlistId)
             val current = settings.first()
             if (current.activePlaylistId == playlistId) {
                 settingsStore.update { it.copy(activePlaylistId = null) }
             }
-            reloadLocked("Playlist removed")
+            reloadLocked(if (account.isDemo) "Demo catalog permanently removed (restore in Settings)" else "Playlist removed")
         }
     }
 

@@ -28,6 +28,9 @@ data class PlaylistAccount(
     val movieCount: Int = 0,
     val seriesCount: Int = 0,
     val lastSyncedAt: Long = 0L,
+    // A provider can expose series but fail or block its movie endpoint.
+    val movieSyncWarning: String = "",
+    val seriesSyncWarning: String = "",
 )
 
 @Serializable
@@ -159,6 +162,7 @@ data class MetadataEnrichment(
 data class AppSettings(
     val themeId: CineoThemeId = CineoThemeId.DARK_CINEMA,
     val activePlaylistId: String? = null, // null = All Playlists
+    val demoCatalogDisabled: Boolean = false,
     val enableTvMazeEnrichment: Boolean = true,
     val enableItunesEnrichment: Boolean = true,
     val tmdbApiKey: String = "",

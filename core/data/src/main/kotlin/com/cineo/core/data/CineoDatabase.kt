@@ -53,6 +53,11 @@ class CineoDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
         val db = writableDatabase
         db.beginTransaction()
         try {
+            db.delete("episodes", "series_item_id IN (SELECT id FROM vod_items WHERE playlist_id = ?)", arrayOf(playlistId))
+            db.delete("watch_progress", "item_id IN (SELECT id FROM vod_items WHERE playlist_id = ?)", arrayOf(playlistId))
+            // Remove saved keys and metadata only if no other playlist owns the same movie/show.
+            db.execSQL("DELETE FROM watchlist WHERE merge_key IN (SELECT merge_key FROM vod_items WHERE playlist_id = ?) AND merge_key NOT IN (SELECT merge_key FROM vod_items WHERE playlist_id <> ?)", arrayOf(playlistId, playlistId))
+            db.execSQL("DELETE FROM enrichments WHERE merge_key IN (SELECT merge_key FROM vod_items WHERE playlist_id = ?) AND merge_key NOT IN (SELECT merge_key FROM vod_items WHERE playlist_id <> ?)", arrayOf(playlistId, playlistId))
             db.delete("playlists", "id = ?", arrayOf(playlistId))
             db.delete("categories", "playlist_id = ?", arrayOf(playlistId))
             db.delete("vod_items", "playlist_id = ?", arrayOf(playlistId))

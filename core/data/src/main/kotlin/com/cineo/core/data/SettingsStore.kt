@@ -17,6 +17,7 @@ class SettingsStore(private val context: Context) {
     private object Keys {
         val themeId = stringPreferencesKey("theme_id")
         val activePlaylistId = stringPreferencesKey("active_playlist_id")
+        val demoCatalogDisabled = booleanPreferencesKey("demo_catalog_disabled")
         val enableTvMaze = booleanPreferencesKey("enable_tvmaze")
         val enableItunes = booleanPreferencesKey("enable_itunes")
         val tmdbApiKey = stringPreferencesKey("tmdb_api_key")
@@ -39,6 +40,7 @@ class SettingsStore(private val context: Context) {
         AppSettings(
             themeId = theme,
             activePlaylistId = prefs[Keys.activePlaylistId]?.takeIf { it.isNotBlank() },
+            demoCatalogDisabled = prefs[Keys.demoCatalogDisabled] ?: false,
             enableTvMazeEnrichment = prefs[Keys.enableTvMaze] ?: true,
             enableItunesEnrichment = prefs[Keys.enableItunes] ?: true,
             tmdbApiKey = prefs[Keys.tmdbApiKey].orEmpty(),
@@ -61,6 +63,7 @@ class SettingsStore(private val context: Context) {
             val current = AppSettings(
                 themeId = CineoThemeId.entries.firstOrNull { it.name == prefs[Keys.themeId] } ?: CineoThemeId.DARK_CINEMA,
                 activePlaylistId = prefs[Keys.activePlaylistId]?.takeIf { it.isNotBlank() },
+                demoCatalogDisabled = prefs[Keys.demoCatalogDisabled] ?: false,
                 enableTvMazeEnrichment = prefs[Keys.enableTvMaze] ?: true,
                 enableItunesEnrichment = prefs[Keys.enableItunes] ?: true,
                 tmdbApiKey = prefs[Keys.tmdbApiKey].orEmpty(),
@@ -78,6 +81,7 @@ class SettingsStore(private val context: Context) {
             )
             val next = transform(current)
             prefs[Keys.themeId] = next.themeId.name
+            prefs[Keys.demoCatalogDisabled] = next.demoCatalogDisabled
             val nextPlaylistId = next.activePlaylistId
             if (nextPlaylistId == null) prefs.remove(Keys.activePlaylistId)
             else prefs[Keys.activePlaylistId] = nextPlaylistId
