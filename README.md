@@ -63,3 +63,5 @@ Xtream often uses `http://`; cleartext traffic is deliberately enabled in Androi
 ## Troubleshooting
 
 If Android Studio complains about missing `sdk.dir`, use **SDK Manager → Android SDK Platform 35** or set `ANDROID_HOME`. If the Gradle bootstrap cannot download its distribution, confirm DNS/network access to `services.gradle.org` and that JDK 17+ is installed. For source-level build diagnostics, run the full assemble command with `--stacktrace`; the CI workflow uses the same command.
+
+Source import is enabled through GitHub Actions.
