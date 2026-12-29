@@ -39,9 +39,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cineo.core.data.AppUpdateInfo
+import com.cineo.core.data.AppUpdater
 import com.cineo.core.data.CineoRepository
 import com.cineo.core.data.CineoSnapshot
 import com.cineo.core.model.AppSettings
@@ -136,8 +139,13 @@ fun TvSettingsScreen(
     settings: AppSettings,
 ) {
     val palette = LocalTvPalette.current
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val currentVersion = remember(context) { AppUpdater.getCurrentVersionName(context) }
     var feedback by remember { mutableStateOf<String?>(null) }
+    var checkingUpdate by remember { mutableStateOf(false) }
+    var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
+    var downloadPercent by remember { mutableStateOf<Int?>(null) }
     var playlistName by remember { mutableStateOf("") }
     var serverUrl by remember { mutableStateOf("") }
     var username by remember { mutableStateOf("") }
@@ -189,6 +197,63 @@ fun TvSettingsScreen(
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
+                }
+            }
+        }
+
+        // App Updates Row (GitHub Releases)
+        item {
+            Surface(
+                color = palette.surface,
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, palette.border),
+                modifier = Modifier.fillMaxWidth(0.75f),
+            ) {
+                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("App Updates (v$currentVersion)", color = palette.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    val pct = downloadPercent
+                    if (pct != null) {
+                        LinearProgressIndicator(
+                            progress = { pct / 100f },
+                            color = palette.accent,
+                            trackColor = palette.surfaceElevated,
+                            modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(50)),
+                        )
+                        Text("Downloading update... $pct%", color = palette.accent, fontSize = 13.sp)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        TvFocusButton(if (checkingUpdate) "Checking..." else "Check for Updates") {
+                            if (checkingUpdate) return@TvFocusButton
+                            checkingUpdate = true
+                            feedback = "Checking GitHub Releases..."
+                            scope.launch {
+                                val res = AppUpdater.checkForUpdate(context, isTv = true)
+                                checkingUpdate = false
+                                res.onSuccess { found ->
+                                    availableUpdate = found
+                                    feedback = if (found != null) "Update v${found.versionName} available!" else "You're on the latest version (v$currentVersion)"
+                                }.onFailure { err ->
+                                    feedback = err.message ?: "Update check failed"
+                                }
+                            }
+                        }
+                        availableUpdate?.let { update ->
+                            TvFocusButton("Install v${update.versionName}", isPrimary = true) {
+                                if (!AppUpdater.canInstallPackages(context)) {
+                                    feedback = "Allow 'Install unknown apps' for Monkeyballz TV first"
+                                    AppUpdater.openInstallPermissionSettings(context)
+                                    return@TvFocusButton
+                                }
+                                scope.launch {
+                                    downloadPercent = 0
+                                    val res = AppUpdater.downloadUpdateApk(context, update) { p -> downloadPercent = p }
+                                    downloadPercent = null
+                                    res.onSuccess { apk -> AppUpdater.launchInstaller(context, apk) }
+                                        .onFailure { err -> feedback = err.message ?: "Download failed" }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

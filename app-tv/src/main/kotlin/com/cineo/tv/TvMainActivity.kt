@@ -41,6 +41,8 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
+import com.cineo.core.data.AppUpdateInfo
+import com.cineo.core.data.AppUpdater
 import com.cineo.core.data.CineoRepository
 import com.cineo.core.model.AppSettings
 import com.cineo.core.model.MediaKind
@@ -76,6 +78,11 @@ class TvMainActivity : ComponentActivity() {
                 var detailItem by remember { mutableStateOf<VodItem?>(null) }
                 var detailEpisodes by remember { mutableStateOf<List<VodEpisode>>(emptyList()) }
                 var playbackRequest by remember { mutableStateOf<PlaybackRequest?>(null) }
+                var launchUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
+
+                LaunchedEffect(Unit) {
+                    launchUpdate = AppUpdater.checkForUpdate(applicationContext, isTv = true).getOrNull()
+                }
 
                 LaunchedEffect(detailItemId) {
                     val id = detailItemId ?: return@LaunchedEffect
@@ -236,6 +243,27 @@ class TvMainActivity : ComponentActivity() {
                                         snapshot = snapshot,
                                         settings = settings,
                                     )
+                                }
+                                launchUpdate?.let { update ->
+                                    androidx.compose.material3.Surface(
+                                        color = palette.accent,
+                                        shape = androidx.compose.foundation.shape.RoundedCornerShape(50),
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(top = 20.dp, end = 28.dp)
+                                            .focusable()
+                                            .clickable {
+                                                launchUpdate = null
+                                                activeNav = "settings"
+                                            },
+                                    ) {
+                                        androidx.compose.material3.Text(
+                                            text = "Update v${update.versionName} • Open Settings",
+                                            color = Color.White,
+                                            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                                        )
+                                    }
                                 }
                             }
                         }

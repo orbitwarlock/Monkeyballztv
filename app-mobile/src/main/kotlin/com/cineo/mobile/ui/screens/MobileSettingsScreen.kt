@@ -27,6 +27,7 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -49,9 +50,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cineo.core.data.AppUpdateInfo
+import com.cineo.core.data.AppUpdater
 import com.cineo.core.data.CineoRepository
 import com.cineo.core.data.CineoSnapshot
 import com.cineo.core.model.AppSettings
@@ -70,13 +74,19 @@ fun MobileSettingsScreen(
     onBack: () -> Unit,
 ) {
     val palette = LocalCineoPalette.current
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val currentVersion = remember(context) { AppUpdater.getCurrentVersionName(context) }
 
     var showAddPlaylist by remember { mutableStateOf(false) }
     var showExportJson by remember { mutableStateOf<String?>(null) }
     var showImportJson by remember { mutableStateOf(false) }
     var traktDeviceCode by remember { mutableStateOf<TraktDeviceCode?>(null) }
     var feedback by remember { mutableStateOf<String?>(null) }
+    var checkingUpdate by remember { mutableStateOf(false) }
+    var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
+    var updateStatus by remember { mutableStateOf<String?>(null) }
+    var downloadPercent by remember { mutableStateOf<Int?>(null) }
 
     var tmdbKey by remember(settings.tmdbApiKey) { mutableStateOf(settings.tmdbApiKey) }
     var omdbKey by remember(settings.omdbApiKey) { mutableStateOf(settings.omdbApiKey) }
@@ -159,6 +169,90 @@ fun MobileSettingsScreen(
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(12.dp),
                         )
+                    }
+                }
+            }
+        }
+
+        // App Updates (GitHub Releases)
+        item {
+            SettingsCard("App Updates", Icons.Rounded.SystemUpdate) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Installed: v$currentVersion • Source: github.com/${AppUpdater.GITHUB_OWNER}/${AppUpdater.GITHUB_REPO}",
+                        color = palette.textSecondary,
+                        fontSize = 11.sp,
+                    )
+                    updateStatus?.let { msg ->
+                        Text(msg, color = palette.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    val update = availableUpdate
+                    if (update != null) {
+                        Surface(
+                            color = palette.surfaceElevated,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.5f)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("New version available: v${update.versionName}", color = palette.textPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                Text(update.releaseNotes.take(240), color = palette.textSecondary, fontSize = 11.sp)
+                                val pct = downloadPercent
+                                if (pct != null) {
+                                    LinearProgressIndicator(
+                                        progress = { pct / 100f },
+                                        color = palette.accent,
+                                        trackColor = palette.background,
+                                        modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(50)),
+                                    )
+                                    Text("Downloading update... $pct%", color = palette.accent, fontSize = 11.sp)
+                                } else {
+                                    Button(
+                                        onClick = {
+                                            if (!AppUpdater.canInstallPackages(context)) {
+                                                updateStatus = "Allow 'Install unknown apps' for Monkeyballz TV, then tap Install again."
+                                                AppUpdater.openInstallPermissionSettings(context)
+                                                return@Button
+                                            }
+                                            scope.launch {
+                                                downloadPercent = 0
+                                                val res = AppUpdater.downloadUpdateApk(context, update) { p -> downloadPercent = p }
+                                                downloadPercent = null
+                                                res.onSuccess { apk ->
+                                                    updateStatus = "Opening installer for v${update.versionName}..."
+                                                    AppUpdater.launchInstaller(context, apk)
+                                                }.onFailure { err ->
+                                                    updateStatus = err.message ?: "Download failed"
+                                                }
+                                            }
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) { Text("Download & Install v${update.versionName}") }
+                                }
+                            }
+                        }
+                    }
+                    Button(
+                        onClick = {
+                            checkingUpdate = true
+                            updateStatus = "Checking GitHub Releases..."
+                            scope.launch {
+                                val res = AppUpdater.checkForUpdate(context, isTv = false)
+                                checkingUpdate = false
+                                res.onSuccess { found ->
+                                    availableUpdate = found
+                                    updateStatus = if (found != null) "Update v${found.versionName} is ready!" else "You're on the latest version (v$currentVersion)"
+                                }.onFailure { err ->
+                                    updateStatus = err.message ?: "Update check failed"
+                                }
+                            }
+                        },
+                        enabled = !checkingUpdate && downloadPercent == null,
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.surfaceElevated),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(if (checkingUpdate) "Checking..." else "Check for Updates", color = palette.textPrimary)
                     }
                 }
             }

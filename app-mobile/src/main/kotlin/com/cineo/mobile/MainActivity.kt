@@ -42,6 +42,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cineo.core.data.AppUpdateInfo
+import com.cineo.core.data.AppUpdater
 import com.cineo.core.data.CineoRepository
 import com.cineo.core.model.AppSettings
 import com.cineo.core.model.MediaKind
@@ -82,6 +84,11 @@ class MainActivity : ComponentActivity() {
                 var loadingDetail by remember { mutableStateOf(false) }
                 var showSettings by remember { mutableStateOf(false) }
                 var playbackRequest by remember { mutableStateOf<PlaybackRequest?>(null) }
+                var launchUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
+
+                LaunchedEffect(Unit) {
+                    launchUpdate = AppUpdater.checkForUpdate(applicationContext, isTv = false).getOrNull()
+                }
 
                 LaunchedEffect(detailItemId) {
                     val id = detailItemId ?: return@LaunchedEffect
@@ -270,6 +277,31 @@ class MainActivity : ComponentActivity() {
                                         snapshot = snapshot,
                                         onOpenDetail = { item -> detailItem = item; detailItemId = item.id },
                                     )
+                                }
+
+                                // Optional non-blocking update pill when a newer GitHub Release exists
+                                launchUpdate?.let { update ->
+                                    Surface(
+                                        color = palette.accent,
+                                        shape = RoundedCornerShape(50),
+                                        shadowElevation = 10.dp,
+                                        modifier = Modifier
+                                            .align(Alignment.BottomCenter)
+                                            .navigationBarsPadding()
+                                            .padding(bottom = 86.dp)
+                                            .clickable {
+                                                launchUpdate = null
+                                                showSettings = true
+                                            },
+                                    ) {
+                                        Text(
+                                            text = "Update v${update.versionName} available • Tap to update",
+                                            color = androidx.compose.ui.graphics.Color.White,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                                        )
+                                    }
                                 }
 
                                 // Frosted floating pill bottom navigation (VOD only — zero Live TV!)

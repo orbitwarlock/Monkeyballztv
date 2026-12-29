@@ -1,4 +1,4 @@
-name: Build Monkeyballz TV Android APKs
+name: Build & Release Monkeyballz TV APKs
 on:
   push:
     branches: [main]
@@ -6,7 +6,7 @@ on:
     branches: [main]
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
 jobs:
   android:
     runs-on: ubuntu-latest
@@ -24,14 +24,47 @@ jobs:
           "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0"
       - name: Make gradlew executable
         run: chmod +x gradlew
+      - name: Prepare optional persistent signing keystore
+        if: ${{ secrets.SIGNING_KEYSTORE_BASE64 != '' }}
+        env:
+          SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+        run: |
+          echo "$SIGNING_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/monkeyballztv.keystore"
+          echo "SIGNING_KEYSTORE_PATH=$RUNNER_TEMP/monkeyballztv.keystore" >> "$GITHUB_ENV"
+      - name: Compute version
+        run: |
+          echo "VERSION_CODE=${{ github.run_number }}" >> "$GITHUB_ENV"
+          echo "VERSION_NAME=1.0.${{ github.run_number }}" >> "$GITHUB_ENV"
       - name: Run unit tests
         run: ./gradlew :core:model:testDebugUnitTest :core:xtream:testDebugUnitTest --no-daemon --stacktrace
-      - name: Build Mobile and TV debug APKs
-        run: ./gradlew :app-mobile:assembleDebug :app-tv:assembleDebug --no-daemon --stacktrace
+      - name: Build versioned Mobile and TV APKs
+        env:
+          SIGNING_KEYSTORE_PASSWORD: ${{ secrets.SIGNING_KEYSTORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: |
+          ./gradlew :app-mobile:assembleDebug :app-tv:assembleDebug \
+            -PappVersionCode="$VERSION_CODE" \
+            -PappVersionName="$VERSION_NAME" \
+            --no-daemon --stacktrace
+          mkdir -p release-apks
+          cp app-mobile/build/outputs/apk/debug/app-mobile-debug.apk "release-apks/monkeyballztv-mobile-v${VERSION_NAME}.apk"
+          cp app-tv/build/outputs/apk/debug/app-tv-debug.apk "release-apks/monkeyballztv-tv-v${VERSION_NAME}.apk"
       - uses: actions/upload-artifact@v4
         with:
           name: MonkeyballzTV-debug-apks
-          path: |
-            app-mobile/build/outputs/apk/debug/*.apk
-            app-tv/build/outputs/apk/debug/*.apk
+          path: release-apks/*.apk
           if-no-files-found: error
+      - name: Publish GitHub Release for in-app auto-updater
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.VERSION_NAME }}
+          name: Monkeyballz TV v${{ env.VERSION_NAME }}
+          body: |
+            Automated build from commit `${{ github.sha }}`.
+            Open **Settings → App Updates** inside Monkeyballz TV (Mobile or Android TV) to update directly in-app.
+          files: |
+            release-apks/monkeyballztv-mobile-v${{ env.VERSION_NAME }}.apk
+            release-apks/monkeyballztv-tv-v${{ env.VERSION_NAME }}.apk
+          make_latest: "true"
