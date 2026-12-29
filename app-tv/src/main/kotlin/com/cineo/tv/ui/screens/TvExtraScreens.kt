@@ -23,11 +23,13 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,14 +42,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import com.cineo.core.data.CineoRepository
 import com.cineo.core.data.CineoSnapshot
 import com.cineo.core.model.AppSettings
 import com.cineo.core.model.CineoThemeId
+import com.cineo.core.model.LanguagePreference
 import com.cineo.core.model.MediaKind
-import com.cineo.core.model.TraktDeviceCode
-import com.cineo.core.model.PlaylistAccount
 import com.cineo.core.model.VodItem
 import com.cineo.tv.ui.components.TvFocusButton
 import com.cineo.tv.ui.components.TvPosterCard
@@ -85,20 +85,20 @@ fun TvBrowseGridScreen(
 
 @Composable
 fun TvSearchScreen(
+    repository: CineoRepository,
     snapshot: CineoSnapshot,
     onOpenDetail: (VodItem) -> Unit,
 ) {
     val palette = LocalTvPalette.current
     var query by remember { mutableStateOf("") }
-    val filtered = remember(snapshot.items, query) {
-        if (query.isBlank()) snapshot.items
-        else {
-            val q = query.trim().lowercase()
-            snapshot.items.filter {
-                q in it.cleanTitle.lowercase() || q in it.rawTitle.lowercase() ||
-                    it.genres.any { g -> q in g.lowercase() } || it.cast.any { c -> q in c.lowercase() }
-            }
-        }
+    var filtered by remember { mutableStateOf<List<VodItem>>(emptyList()) }
+
+    LaunchedEffect(query, snapshot.totalMovieCount, snapshot.totalSeriesCount) {
+        filtered = repository.queryCatalog(
+            searchQuery = query.takeIf { it.isNotBlank() },
+            sortMode = "Top Rated",
+            limit = 160,
+        )
     }
     Column(
         modifier = Modifier
@@ -138,16 +138,10 @@ fun TvSettingsScreen(
     val palette = LocalTvPalette.current
     val scope = rememberCoroutineScope()
     var feedback by remember { mutableStateOf<String?>(null) }
+    var playlistName by remember { mutableStateOf("") }
     var serverUrl by remember { mutableStateOf("") }
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
-    var playlistName by remember { mutableStateOf("My IPTV") }
-    var tmdbKey by remember(settings.tmdbApiKey) { mutableStateOf(settings.tmdbApiKey) }
-    var omdbKey by remember(settings.omdbApiKey) { mutableStateOf(settings.omdbApiKey) }
-    var traktId by remember(settings.traktClientId) { mutableStateOf(settings.traktClientId) }
-    var traktSecret by remember(settings.traktClientSecret) { mutableStateOf(settings.traktClientSecret) }
-    var deviceCode by remember { mutableStateOf<TraktDeviceCode?>(null) }
-    var pendingRemove by remember { mutableStateOf<PlaylistAccount?>(null) }
 
     LazyColumn(
         modifier = Modifier
@@ -158,9 +152,44 @@ fun TvSettingsScreen(
     ) {
         item {
             Text("Settings, Themes & Sync", color = palette.textPrimary, fontSize = 28.sp, fontWeight = FontWeight.Black)
-            feedback?.let {
-                Spacer(Modifier.height(8.dp))
-                Text(it, color = palette.accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(10.dp))
+            if (snapshot.isSyncing) {
+                Surface(
+                    color = palette.accent.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth(0.75f),
+                ) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(color = palette.accent, strokeWidth = 2.5.dp, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(10.dp))
+                            Text(snapshot.syncStage ?: "Syncing playlist...", color = palette.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        }
+                        LinearProgressIndicator(
+                            color = palette.accent,
+                            trackColor = palette.surfaceElevated,
+                            modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(50)),
+                        )
+                        if (snapshot.syncCount > 0) {
+                            Text("${snapshot.syncCount} titles saved to TV", color = palette.textSecondary, fontSize = 12.sp)
+                        }
+                    }
+                }
+            } else {
+                val statusBanner = feedback ?: snapshot.statusMessage
+                if (!statusBanner.isNullOrBlank()) {
+                    val isError = statusBanner.contains("failed", ignoreCase = true) ||
+                        statusBanner.contains("error", ignoreCase = true) ||
+                        statusBanner.contains("OOM", ignoreCase = true) ||
+                        statusBanner.contains("HTTP ", ignoreCase = true)
+                    Text(
+                        text = statusBanner,
+                        color = if (isError) Color(0xFFEF4444) else palette.accent,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
             }
         }
 
@@ -199,6 +228,83 @@ fun TvSettingsScreen(
             }
         }
 
+        // Language Priority Row
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Language Priority", color = palette.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    LanguagePreference.entries.forEach { pref ->
+                        TvFocusButton(
+                            label = pref.displayName,
+                            isPrimary = settings.languagePreference == pref,
+                        ) {
+                            scope.launch {
+                                repository.setLanguagePreference(pref)
+                                feedback = "Language priority: ${pref.displayName}"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Playlist Switcher & Management
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Active Playlist", color = palette.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    TvFocusButton(
+                        label = "All Playlists",
+                        isPrimary = settings.activePlaylistId == null,
+                    ) {
+                        scope.launch {
+                            repository.setActivePlaylist(null)
+                            feedback = "Showing All Playlists"
+                        }
+                    }
+                    snapshot.playlists.forEach { pl ->
+                        TvFocusButton(
+                            label = "${pl.name} (${pl.movieCount}M • ${pl.seriesCount}S)",
+                            isPrimary = settings.activePlaylistId == pl.id,
+                        ) {
+                            scope.launch {
+                                repository.setActivePlaylist(pl.id)
+                                feedback = "Switched to ${pl.name}"
+                            }
+                        }
+                    }
+                }
+                snapshot.playlists.forEach { pl ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("${pl.name}: ${pl.movieCount} movies, ${pl.seriesCount} series (${pl.status})", color = palette.textSecondary, fontSize = 13.sp)
+                        TvFocusButton("Refresh") {
+                            scope.launch {
+                                val res = repository.refreshPlaylist(pl.id)
+                                feedback = res.fold(
+                                    onSuccess = { "Refreshed ${pl.name}" },
+                                    onFailure = { it.message ?: "Refresh failed" },
+                                )
+                            }
+                        }
+                        TvFocusButton(if (pl.isDemo) "Remove Demo" else "Remove") {
+                            scope.launch {
+                                repository.removePlaylist(pl.id)
+                                feedback = if (pl.isDemo) "Demo catalog removed" else "Removed ${pl.name}"
+                            }
+                        }
+                    }
+                }
+                if (snapshot.playlists.none { it.isDemo }) {
+                    TvFocusButton("Restore Demo Catalog") {
+                        scope.launch {
+                            repository.restoreDemoCatalog()
+                            feedback = "Demo catalog restored"
+                        }
+                    }
+                }
+            }
+        }
+
         // Playlist Login
         item {
             Surface(
@@ -209,42 +315,17 @@ fun TvSettingsScreen(
             ) {
                 Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Xtream Codes IPTV Login (VOD Only)", color = palette.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                    Text("Active Playlists: ${snapshot.playlists.joinToString { it.name }}", color = palette.textSecondary, fontSize = 13.sp)
-                    snapshot.playlists.forEach { pl ->
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("${pl.name}: ${pl.movieCount} movies / ${pl.seriesCount} series", color = palette.textPrimary, fontSize = 13.sp)
-                                if (pl.movieSyncWarning.isNotBlank()) Text("Movie sync: ${pl.movieSyncWarning}", color = Color(0xFFF59E0B), fontSize = 12.sp)
-                                if (pl.seriesSyncWarning.isNotBlank()) Text("Series sync: ${pl.seriesSyncWarning}", color = Color(0xFFF59E0B), fontSize = 12.sp)
-                            }
-                            TvFocusButton("Refresh") {
-                                scope.launch {
-                                    val result = repository.refreshPlaylist(pl.id)
-                                    feedback = result.fold({ "Refreshed ${pl.name}" }, { it.message ?: "Refresh failed" })
-                                }
-                            }
-                            TvFocusButton(if (pl.isDemo) "Delete Demo" else "Remove") { pendingRemove = pl }
-                        }
-                    }
-                    if (settings.demoCatalogDisabled && snapshot.playlists.none { it.isDemo }) {
-                        TvFocusButton("Restore Demo Catalog") {
-                            scope.launch { repository.restoreDemoCatalog(); feedback = "Demo catalog restored" }
-                        }
-                    }
-                    OutlinedTextField(value = playlistName, onValueChange = { playlistName = it }, label = { Text("Playlist Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = playlistName, onValueChange = { playlistName = it }, label = { Text("Playlist Name (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = serverUrl, onValueChange = { serverUrl = it }, label = { Text("Server URL (http://host:port)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = username, onValueChange = { username = it }, label = { Text("Username") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = password, onValueChange = { password = it }, label = { Text("Password") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = password, onValueChange = { password = it }, label = { Text("Password") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         TvFocusButton("Login & Sync VOD", isPrimary = true) {
                             scope.launch {
-                                val res = repository.addOrSyncPlaylist(playlistName, serverUrl, username, password)
+                                val label = playlistName.trim().ifBlank { "My IPTV" }
+                                val res = repository.addOrSyncPlaylist(label, serverUrl, username, password)
                                 feedback = res.fold(
-                                    onSuccess = {
-                                        "Synced ${it.movieCount} movies & ${it.seriesCount} series" +
-                                            listOf(it.movieSyncWarning, it.seriesSyncWarning).filter { warning -> warning.isNotBlank() }
-                                                .joinToString(" • ", prefix = if (it.movieSyncWarning.isNotBlank() || it.seriesSyncWarning.isNotBlank()) " • " else "")
-                                    },
+                                    onSuccess = { "Synced ${it.movieCount} movies & ${it.seriesCount} series from ${it.name}" },
                                     onFailure = { it.message ?: "Login failed" },
                                 )
                             }
@@ -265,82 +346,5 @@ fun TvSettingsScreen(
                 }
             }
         }
-
-        item {
-            Surface(color = palette.surface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth(0.8f)) {
-                Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("Metadata Providers", color = palette.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                    Text("TVMaze and iTunes are free and enabled by default. Optional keys improve artwork and ratings.", color = palette.textSecondary, fontSize = 13.sp)
-                    OutlinedTextField(value = tmdbKey, onValueChange = { tmdbKey = it }, label = { Text("TMDB API key (optional)") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                    OutlinedTextField(value = omdbKey, onValueChange = { omdbKey = it }, label = { Text("OMDb API key (optional)") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                    TvFocusButton("Save Metadata Keys", isPrimary = true) {
-                        scope.launch {
-                            repository.updateSettings { it.copy(tmdbApiKey = tmdbKey.trim(), omdbApiKey = omdbKey.trim()) }
-                            feedback = "Metadata keys saved"
-                        }
-                    }
-                }
-            }
-        }
-
-        item {
-            Surface(color = palette.surface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth(0.8f)) {
-                Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("Trakt Cross-Device Sync", color = palette.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                    Text(if (settings.traktUsername.isBlank()) "Connect to sync your My List and progress" else "Connected as ${settings.traktUsername}", color = palette.textSecondary, fontSize = 13.sp)
-                    OutlinedTextField(value = traktId, onValueChange = { traktId = it }, label = { Text("Trakt Client ID") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                    OutlinedTextField(value = traktSecret, onValueChange = { traktSecret = it }, label = { Text("Trakt Client Secret") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(), singleLine = true)
-                    val currentCode = deviceCode
-                    if (currentCode != null) {
-                        Text("Open ${currentCode.verificationUrl} and enter: ${currentCode.userCode}", color = palette.accent, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                        TvFocusButton("I've Authorized") {
-                            scope.launch {
-                                val result = repository.completeTraktDeviceAuth(traktId.trim(), traktSecret.trim(), currentCode.deviceCode)
-                                feedback = result.fold(
-                                    { username ->
-                                        if (username == null) "Authorization pending. Try again after confirming on Trakt."
-                                        else { deviceCode = null; "Trakt connected as $username" }
-                                    },
-                                    { it.message ?: "Trakt sign-in failed" },
-                                )
-                            }
-                        }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        TvFocusButton("Connect Device", isPrimary = true) {
-                            scope.launch {
-                                val result = repository.startTraktDeviceAuth(traktId.trim())
-                                result.onSuccess { deviceCode = it }
-                                result.onFailure { feedback = it.message ?: "Connection failed" }
-                            }
-                        }
-                        TvFocusButton("Sync My List") {
-                            scope.launch {
-                                val result = repository.syncWithTraktNow()
-                                feedback = result.getOrElse { it.message ?: "Sync failed" }
-                            }
-                        }
-                    }
-                }
-            }
-        }
     }
-
-    pendingRemove?.let { playlist ->
-        AlertDialog(
-            onDismissRequest = { pendingRemove = null },
-            title = { Text(if (playlist.isDemo) "Delete demo catalog?" else "Remove ${playlist.name}?") },
-            text = { Text(if (playlist.isDemo)
-                "Demo titles and their local progress will be removed and won't return after restarting. You can restore the demo later from Settings."
-                else "Remove this playlist, its titles and local playback progress?") },
-            confirmButton = {
-                TvFocusButton("Confirm Delete") {
-                    pendingRemove = null
-                    scope.launch { repository.removePlaylist(playlist.id); feedback = "Removed ${playlist.name}" }
-                }
-            },
-            dismissButton = { TvFocusButton("Cancel") { pendingRemove = null } },
-        )
-    }
-
 }

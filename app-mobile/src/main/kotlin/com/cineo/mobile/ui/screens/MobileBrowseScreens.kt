@@ -30,6 +30,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,6 +41,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cineo.core.data.CineoRepository
 import com.cineo.core.data.CineoSnapshot
 import com.cineo.core.model.MediaKind
 import com.cineo.core.model.VodItem
@@ -50,6 +52,7 @@ import com.cineo.mobile.ui.theme.LocalCineoPalette
 fun MobileBrowseScreen(
     title: String,
     kind: MediaKind,
+    repository: CineoRepository,
     snapshot: CineoSnapshot,
     onOpenDetail: (VodItem) -> Unit,
 ) {
@@ -59,20 +62,18 @@ fun MobileBrowseScreen(
     }
     var selectedCategory by remember { mutableStateOf("All") }
     var sortMode by remember { mutableStateOf("Top Rated") }
+    var filtered by remember { mutableStateOf<List<VodItem>>(emptyList()) }
 
-    val filtered = remember(snapshot.items, kind, selectedCategory, sortMode) {
-        snapshot.items
-            .filter { it.kind == kind }
-            .filter { selectedCategory == "All" || it.categoryName.equals(selectedCategory, ignoreCase = true) }
-            .let { list ->
-                when (sortMode) {
-                    "Top Rated" -> list.sortedByDescending { it.rating ?: 0.0 }
-                    "Newest" -> list.sortedByDescending { it.year ?: 0 }
-                    "A–Z" -> list.sortedBy { it.cleanTitle }
-                    else -> list.sortedByDescending { it.addedAt }
-                }
-            }
+    LaunchedEffect(snapshot.items, snapshot.totalMovieCount, snapshot.totalSeriesCount, kind, selectedCategory, sortMode) {
+        filtered = repository.queryCatalog(
+            kind = kind,
+            categoryName = selectedCategory,
+            sortMode = sortMode,
+            limit = 240,
+        )
     }
+
+    val totalCount = if (kind == MediaKind.MOVIE) snapshot.totalMovieCount else snapshot.totalSeriesCount
 
     Column(
         modifier = Modifier
@@ -88,7 +89,11 @@ fun MobileBrowseScreen(
         ) {
             Text(title, color = palette.textPrimary, fontSize = 24.sp, fontWeight = FontWeight.Black)
             Spacer(Modifier.weight(1f))
-            Text("${filtered.size} titles", color = palette.textSecondary, fontSize = 12.sp)
+            Text(
+                text = if (totalCount > filtered.size) "Showing ${filtered.size} of $totalCount" else "$totalCount titles",
+                color = palette.textSecondary,
+                fontSize = 12.sp,
+            )
         }
         Spacer(Modifier.height(12.dp))
         LazyRow(
@@ -127,22 +132,20 @@ fun MobileBrowseScreen(
 
 @Composable
 fun MobileSearchScreen(
+    repository: CineoRepository,
     snapshot: CineoSnapshot,
     onOpenDetail: (VodItem) -> Unit,
 ) {
     val palette = LocalCineoPalette.current
     var query by remember { mutableStateOf("") }
-    val results = remember(snapshot.items, query) {
-        if (query.isBlank()) snapshot.items.sortedByDescending { it.rating ?: 0.0 }
-        else {
-            val q = query.trim().lowercase()
-            snapshot.items.filter {
-                q in it.cleanTitle.lowercase() ||
-                    q in it.rawTitle.lowercase() ||
-                    it.genres.any { g -> q in g.lowercase() } ||
-                    it.cast.any { c -> q in c.lowercase() }
-            }
-        }
+    var results by remember { mutableStateOf<List<VodItem>>(emptyList()) }
+
+    LaunchedEffect(query, snapshot.totalMovieCount, snapshot.totalSeriesCount) {
+        results = repository.queryCatalog(
+            searchQuery = query.takeIf { it.isNotBlank() },
+            sortMode = "Top Rated",
+            limit = 180,
+        )
     }
 
     Column(

@@ -2,8 +2,8 @@ package com.cineo.mobile
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -82,17 +82,6 @@ class MainActivity : ComponentActivity() {
                 var loadingDetail by remember { mutableStateOf(false) }
                 var showSettings by remember { mutableStateOf(false) }
                 var playbackRequest by remember { mutableStateOf<PlaybackRequest?>(null) }
-                BackHandler(enabled = playbackRequest != null || showSettings || detailItemId != null) {
-                    when {
-                        playbackRequest != null -> playbackRequest = null
-                        showSettings -> showSettings = false
-                        detailItemId != null -> {
-                            detailItemId = null
-                            detailItem = null
-                            detailEpisodes = emptyList()
-                        }
-                    }
-                }
 
                 LaunchedEffect(detailItemId) {
                     val id = detailItemId ?: return@LaunchedEffect
@@ -101,6 +90,21 @@ class MainActivity : ComponentActivity() {
                     detailItem = loaded
                     detailEpisodes = eps
                     loadingDetail = false
+                }
+
+                // Proper phone back-button / gesture navigation stack
+                val canNavigateBack = playbackRequest != null || showSettings || detailItemId != null || activeTab != "home"
+                BackHandler(enabled = canNavigateBack) {
+                    when {
+                        playbackRequest != null -> playbackRequest = null
+                        showSettings -> showSettings = false
+                        detailItemId != null -> {
+                            detailItemId = null
+                            detailItem = null
+                            detailEpisodes = emptyList()
+                        }
+                        activeTab != "home" -> activeTab = "home"
+                    }
                 }
 
                 Box(
@@ -125,10 +129,9 @@ class MainActivity : ComponentActivity() {
                                             subtitle = "S${next.seasonNumber}:E${next.episodeNumber} • ${next.title}",
                                             streamUrl = next.streamUrl,
                                             startPositionMs = 0L,
-                                            mediaKey = "${req.mediaKey.substringBefore(":S")}:S${next.seasonNumber}:E${next.episodeNumber}",
+                                            mediaKey = "${req.itemId}:S${next.seasonNumber}:E${next.episodeNumber}",
                                             kind = MediaKind.SERIES,
                                             artworkUrl = next.stillUrl ?: req.artworkUrl,
-                                        nextEpisode = detailEpisodes.getOrNull(detailEpisodes.indexOfFirst { it.id == next.id } + 1),
                                         )
                                     }
                                 },
@@ -148,7 +151,7 @@ class MainActivity : ComponentActivity() {
                         }
 
                         detailItemId != null -> {
-                            Box(Modifier.fillMaxSize().navigationBarsPadding()) {
+                            Box(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
                                 MobileDetailScreen(
                                     item = detailItem,
                                     episodes = detailEpisodes,
@@ -221,7 +224,7 @@ class MainActivity : ComponentActivity() {
                                         },
                                         onToggleWatchlist = { item -> scope.launch { repository.toggleWatchlist(item) } },
                                         onResumeProgress = { p ->
-                                            val matched = snapshot.items.firstOrNull { it.id == p.itemId || p.mediaKey == it.mergeKey || p.mediaKey.startsWith("${it.mergeKey}:S") }
+                                            val matched = snapshot.items.firstOrNull { it.id == p.itemId }
                                             if (matched != null) {
                                                 if (matched.kind == MediaKind.SERIES) {
                                                     detailItem = matched
@@ -247,12 +250,14 @@ class MainActivity : ComponentActivity() {
                                     "movies" -> MobileBrowseScreen(
                                         title = "Movies",
                                         kind = MediaKind.MOVIE,
+                                        repository = repository,
                                         snapshot = snapshot,
                                         onOpenDetail = { item -> detailItem = item; detailItemId = item.id },
                                     )
                                     "series" -> MobileBrowseScreen(
                                         title = "TV Series",
                                         kind = MediaKind.SERIES,
+                                        repository = repository,
                                         snapshot = snapshot,
                                         onOpenDetail = { item -> detailItem = item; detailItemId = item.id },
                                     )
@@ -261,6 +266,7 @@ class MainActivity : ComponentActivity() {
                                         onOpenDetail = { item -> detailItem = item; detailItemId = item.id },
                                     )
                                     "search" -> MobileSearchScreen(
+                                        repository = repository,
                                         snapshot = snapshot,
                                         onOpenDetail = { item -> detailItem = item; detailItemId = item.id },
                                     )

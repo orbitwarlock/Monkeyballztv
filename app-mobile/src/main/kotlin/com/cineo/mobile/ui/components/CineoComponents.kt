@@ -69,6 +69,7 @@ fun CinematicArtwork(
     secondaryAccentHex: Long,
     modifier: Modifier = Modifier,
     showTypographyFallback: Boolean = true,
+    imageAlignment: Alignment = Alignment.TopCenter,
 ) {
     val primary = Color(accentHex)
     val secondary = Color(secondaryAccentHex)
@@ -94,6 +95,7 @@ fun CinematicArtwork(
                 model = url,
                 contentDescription = title,
                 contentScale = ContentScale.Crop,
+                alignment = imageAlignment,
                 modifier = Modifier.fillMaxSize(),
             )
         } else if (showTypographyFallback) {
@@ -208,16 +210,21 @@ fun PosterCard(
                         }
                     }
                 }
-                if (item.qualityTag.isNotBlank()) {
+                if (item.qualityTag.isNotBlank() || item.languageCode == "EN" || item.languageCode == "ES" || item.sourceCount > 1) {
+                    val bottomTag = buildList {
+                        if (item.languageCode == "EN" || item.languageCode == "ES") add(item.languageCode)
+                        if (item.qualityTag.isNotBlank()) add(item.qualityTag)
+                        if (item.sourceCount > 1) add("${item.sourceCount}×")
+                    }.joinToString(" • ")
                     Surface(
-                        color = Color(0x991E1B4B),
+                        color = Color(0xBB0F172A),
                         shape = RoundedCornerShape(6.dp),
                         modifier = Modifier
                             .align(Alignment.BottomStart)
                             .padding(8.dp),
                     ) {
                         Text(
-                            text = item.qualityTag,
+                            text = bottomTag,
                             color = Color.White,
                             fontSize = 9.sp,
                             fontWeight = FontWeight.SemiBold,

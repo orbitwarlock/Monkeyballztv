@@ -79,7 +79,7 @@ fun TvDetailScreen(
     val seasons = remember(episodes) { episodes.map { it.seasonNumber }.distinct().sorted() }
     var selectedSeason by remember(seasons) { mutableIntStateOf(seasons.firstOrNull() ?: 1) }
     val seasonEpisodes = remember(episodes, selectedSeason) { episodes.filter { it.seasonNumber == selectedSeason } }
-    val resumeEp = remember(episodes) { episodes.firstOrNull { it.progress?.completed == false } ?: episodes.firstOrNull() }
+    val resumeEp = remember(episodes) { episodes.firstOrNull { it.progress != null && !it.progress!!.completed } ?: episodes.firstOrNull() }
     var sourceIndex by remember(item.id) { mutableIntStateOf(0) }
 
     Box(
@@ -202,8 +202,14 @@ fun TvDetailScreen(
                             onClick = { onToggleWatchlist(item) },
                         )
                         if (item.alternateSources.size > 1) {
+                            val activeSrc = item.alternateSources.getOrNull(sourceIndex)
+                            val srcLabel = buildList {
+                                activeSrc?.languageCode?.takeIf { it != "OTHER" }?.let(::add)
+                                activeSrc?.qualityLabel?.takeIf { it.isNotBlank() }?.let(::add)
+                                add("${sourceIndex + 1}/${item.alternateSources.size}")
+                            }.joinToString(" • ")
                             TvFocusButton(
-                                label = "Source ${sourceIndex + 1}/${item.alternateSources.size}",
+                                label = srcLabel,
                                 icon = Icons.Rounded.SwapHoriz,
                                 onClick = { sourceIndex = (sourceIndex + 1) % item.alternateSources.size },
                             )

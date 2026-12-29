@@ -2,31 +2,16 @@ name: Build Monkeyballz TV Android APKs
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 permissions:
-  contents: write
+  contents: read
 jobs:
   android:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          persist-credentials: true
-      - name: Extract complete project source
-        run: |
-          unzip -oq MonkeyballzTV-Android-Source.zip -d .source-staging
-          cp -a .source-staging/MonkeyballzTV/. .
-          rm -rf .source-staging
-          chmod +x gradlew
-      - name: Publish browsable Kotlin source
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add README.md .gitignore app-mobile app-tv core gradle build.gradle.kts settings.gradle.kts gradle.properties gradlew gradlew.bat
-          if ! git diff --cached --quiet; then
-            git commit -m "Import Kotlin source for Monkeyballz TV v1.1"
-            git push
-          fi
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -37,10 +22,10 @@ jobs:
           if [ -z "$SDKMANAGER" ]; then echo "sdkmanager unavailable"; exit 1; fi
           yes | "$SDKMANAGER" --licenses >/dev/null || true
           "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0"
-      - name: Test TitleCleaner
-        run: ./gradlew :core:model:testDebugUnitTest --no-daemon --stacktrace
-      - name: Test movie catalog parsing and category fallback
-        run: ./gradlew :core:xtream:testDebugUnitTest --no-daemon --stacktrace
+      - name: Make gradlew executable
+        run: chmod +x gradlew
+      - name: Run unit tests
+        run: ./gradlew :core:model:testDebugUnitTest :core:xtream:testDebugUnitTest --no-daemon --stacktrace
       - name: Build Mobile and TV debug APKs
         run: ./gradlew :app-mobile:assembleDebug :app-tv:assembleDebug --no-daemon --stacktrace
       - uses: actions/upload-artifact@v4
