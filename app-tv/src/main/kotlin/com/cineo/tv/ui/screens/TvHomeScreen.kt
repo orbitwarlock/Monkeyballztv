@@ -21,10 +21,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Star
@@ -49,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cineo.core.data.CineoSnapshot
 import com.cineo.core.model.MediaKind
+import com.cineo.core.model.StreamingService
 import com.cineo.core.model.VodItem
 import com.cineo.core.model.WatchProgress
 import com.cineo.tv.ui.components.TvArtwork
@@ -64,6 +67,8 @@ fun TvHomeScreen(
     onPlayItem: (VodItem) -> Unit,
     onToggleWatchlist: (VodItem) -> Unit,
     onResumeProgress: (WatchProgress) -> Unit,
+    onRemoveProgress: (String) -> Unit,
+    onSelectService: (StreamingService) -> Unit,
 ) {
     val palette = LocalTvPalette.current
     val itemsById = snapshot.itemsById
@@ -203,6 +208,27 @@ fun TvHomeScreen(
             }
         }
 
+        // Browse by Streaming Service Row (Netflix, Prime, HBO Max, Disney+, Apple TV+, Hulu, Paramount+, Peacock)
+        item(contentType = "services") {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    "Browse by Service",
+                    color = palette.textPrimary,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 36.dp),
+                )
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 36.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    items(StreamingService.entries, key = { it.name }, contentType = { "service_pill" }) { svc ->
+                        TvServicePill(service = svc, onClick = { onSelectService(svc) })
+                    }
+                }
+            }
+        }
+
         // Continue Watching Landscape Row
         if (snapshot.continueWatching.isNotEmpty()) {
             item {
@@ -225,6 +251,7 @@ fun TvHomeScreen(
                                 accentHex = matched?.accentHex ?: 0xFF1E3A8A,
                                 secondaryHex = matched?.secondaryAccentHex ?: 0xFF0F172A,
                                 onClick = { onResumeProgress(progress) },
+                                onRemove = { onRemoveProgress(progress.mediaKey) },
                             )
                         }
                     }
@@ -281,22 +308,52 @@ fun TvHomeScreen(
 }
 
 @Composable
+private fun TvServicePill(service: StreamingService, onClick: () -> Unit) {
+    val palette = LocalTvPalette.current
+    var focused by remember { mutableStateOf(false) }
+    val brandColor = Color(service.brandHex)
+    Surface(
+        color = if (focused) brandColor else brandColor.copy(alpha = 0.24f),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(if (focused) 2.5.dp else 1.dp, if (focused) Color.White else brandColor.copy(alpha = 0.7f)),
+        modifier = Modifier
+            .onFocusChanged { focused = it.isFocused }
+            .focusable()
+            .clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(10.dp)
+                    .clip(CircleShape)
+                    .background(if (focused) Color.White else brandColor),
+            )
+            Text(
+                text = service.displayName,
+                color = if (focused) Color.White else palette.textPrimary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Black,
+            )
+        }
+    }
+}
+
+@Composable
 private fun TvContinueCard(
     progress: WatchProgress,
     accentHex: Long,
     secondaryHex: Long,
     onClick: () -> Unit,
+    onRemove: () -> Unit,
 ) {
     val palette = LocalTvPalette.current
     var focused by remember { mutableStateOf(false) }
-
-    Column(
-        modifier = Modifier
-            .width(248.dp)
-            .onFocusChanged { focused = it.isFocused }
-            .focusable()
-            .clickable(onClick = onClick),
-    ) {
+    var removeFocused by remember { mutableStateOf(false) }
+    Column(modifier = Modifier.width(248.dp)) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -306,7 +363,10 @@ private fun TvContinueCard(
                     width = if (focused) 3.dp else 1.dp,
                     color = if (focused) palette.accent else palette.border.copy(alpha = 0.45f),
                     shape = RoundedCornerShape(12.dp),
-                ),
+                )
+                .onFocusChanged { focused = it.isFocused }
+                .focusable()
+                .clickable(onClick = onClick),
         ) {
             TvArtwork(
                 url = progress.artworkUrl,
@@ -344,12 +404,33 @@ private fun TvContinueCard(
             )
         }
         Spacer(Modifier.height(6.dp))
-        Text(
-            text = progress.title,
-            color = if (focused) palette.textPrimary else palette.textSecondary,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = progress.title,
+                color = if (focused) palette.textPrimary else palette.textSecondary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(6.dp))
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .background(if (removeFocused) Color(0xFFEF4444) else palette.surfaceElevated)
+                    .onFocusChanged { removeFocused = it.isFocused }
+                    .focusable()
+                    .clickable(onClick = onRemove),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.Close, "Remove", tint = Color.White, modifier = Modifier.size(14.dp))
+            }
+        }
     }
 }

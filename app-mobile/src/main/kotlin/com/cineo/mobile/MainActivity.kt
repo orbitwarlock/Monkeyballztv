@@ -52,9 +52,11 @@ import androidx.compose.ui.unit.sp
 import com.cineo.core.data.AppUpdateInfo
 import com.cineo.core.data.AppUpdater
 import com.cineo.core.data.CineoRepository
+import com.cineo.core.data.OfflineDownloadManager
 import com.cineo.core.model.AppSettings
 import com.cineo.core.model.MediaKind
 import com.cineo.core.model.PlaybackRequest
+import com.cineo.core.model.StreamingService
 import com.cineo.core.model.VodEpisode
 import com.cineo.core.model.VodItem
 import com.cineo.core.player.CineoPlayerScreen
@@ -63,6 +65,7 @@ import com.cineo.mobile.ui.screens.MobileDetailScreen
 import com.cineo.mobile.ui.screens.MobileHomeScreen
 import com.cineo.mobile.ui.screens.MobileMyListScreen
 import com.cineo.mobile.ui.screens.MobileSearchScreen
+import com.cineo.mobile.ui.screens.MobileServiceScreen
 import com.cineo.mobile.ui.screens.MobileSettingsScreen
 import com.cineo.mobile.ui.theme.CineoTheme
 import com.cineo.mobile.ui.theme.LocalCineoPalette
@@ -93,9 +96,11 @@ class MainActivity : ComponentActivity() {
                 .build(),
         )
         val repository = CineoRepository.getInstance(applicationContext)
+        val offlineManager = OfflineDownloadManager.getInstance(applicationContext)
         setContent {
             val settings by repository.settings.collectAsState(initial = AppSettings())
             val snapshot by repository.snapshot.collectAsState()
+            val downloads by offlineManager.downloads.collectAsState()
             val scope = rememberCoroutineScope()
 
             LaunchedEffect(Unit) {
@@ -110,6 +115,7 @@ class MainActivity : ComponentActivity() {
                 var detailEpisodes by remember { mutableStateOf<List<VodEpisode>>(emptyList()) }
                 var loadingDetail by remember { mutableStateOf(false) }
                 var showSettings by remember { mutableStateOf(false) }
+                var selectedService by remember { mutableStateOf<StreamingService?>(null) }
                 var playbackRequest by remember { mutableStateOf<PlaybackRequest?>(null) }
                 var launchUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
 
@@ -127,7 +133,7 @@ class MainActivity : ComponentActivity() {
                 }
 
                 // Proper phone back-button / gesture navigation stack
-                val canNavigateBack = playbackRequest != null || showSettings || detailItemId != null || activeTab != "home"
+                val canNavigateBack = playbackRequest != null || showSettings || detailItemId != null || selectedService != null || activeTab != "home"
                 BackHandler(enabled = canNavigateBack) {
                     when {
                         playbackRequest != null -> playbackRequest = null
@@ -137,6 +143,7 @@ class MainActivity : ComponentActivity() {
                             detailItem = null
                             detailEpisodes = emptyList()
                         }
+                        selectedService != null -> selectedService = null
                         activeTab != "home" -> activeTab = "home"
                     }
                 }
@@ -154,6 +161,7 @@ class MainActivity : ComponentActivity() {
                                 accentColor = palette.accent,
                                 isTv = false,
                                 onProgressUpdate = { p -> scope.launch { repository.saveProgress(p) } },
+                                onResizeModeChanged = { mode -> scope.launch { repository.updateSettings { it.copy(aspectRatioMode = mode) } } },
                                 onNextEpisode = req.nextEpisode?.let { next ->
                                     {
                                         playbackRequest = PlaybackRequest(
@@ -166,6 +174,11 @@ class MainActivity : ComponentActivity() {
                                             mediaKey = "${req.itemId}:S${next.seasonNumber}:E${next.episodeNumber}",
                                             kind = MediaKind.SERIES,
                                             artworkUrl = next.stillUrl ?: req.artworkUrl,
+                                            year = req.year,
+                                            openSubtitlesApiKey = settings.openSubtitlesApiKey,
+                                            initialResizeMode = settings.aspectRatioMode,
+                                            autoPlayNext = settings.autoPlayNextEpisode,
+                                            preferredSubtitleLang = settings.preferredSubtitleLang,
                                         )
                                     }
                                 },
@@ -186,6 +199,13 @@ class MainActivity : ComponentActivity() {
                         }
 
                         detailItemId != null -> {
+                            val currentDownload = detailItem?.id?.let { downloads[it] }
+                            val localFile = detailItem?.id?.let { offlineManager.getLocalFile(it) }
+                            val dlLabel = when {
+                                currentDownload?.isDownloading == true -> "${currentDownload.percent}%"
+                                localFile != null -> "Saved"
+                                else -> null
+                            }
                             Box(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
                                 MobileDetailScreen(
                                     item = detailItem,
@@ -193,16 +213,22 @@ class MainActivity : ComponentActivity() {
                                     isLoadingDetails = loadingDetail,
                                     onBack = { detailItemId = null; detailItem = null; detailEpisodes = emptyList() },
                                     onPlayMovie = { item, source ->
+                                        val offlinePath = offlineManager.getLocalFile(item.id)?.let { android.net.Uri.fromFile(it).toString() }
                                         playbackRequest = PlaybackRequest(
                                             itemId = item.id,
                                             title = item.cleanTitle,
-                                            subtitle = "Movie • ${source?.qualityLabel ?: item.qualityTag.ifBlank { "HD" }}",
-                                            streamUrl = source?.streamUrl ?: item.streamUrl,
+                                            subtitle = if (offlinePath != null) "Offline" else "Movie • ${source?.qualityLabel ?: item.qualityTag.ifBlank { "HD" }}",
+                                            streamUrl = offlinePath ?: source?.streamUrl ?: item.streamUrl,
                                             startPositionMs = item.progress?.takeIf { !it.completed }?.positionMs ?: 0L,
                                             mediaKey = item.mergeKey,
                                             kind = MediaKind.MOVIE,
                                             artworkUrl = item.backdropUrl ?: item.posterUrl,
-                                            sources = item.alternateSources,
+                                            sources = if (offlinePath != null) emptyList() else item.alternateSources,
+                                            year = item.year,
+                                            openSubtitlesApiKey = settings.openSubtitlesApiKey,
+                                            initialResizeMode = settings.aspectRatioMode,
+                                            autoPlayNext = settings.autoPlayNextEpisode,
+                                            preferredSubtitleLang = settings.preferredSubtitleLang,
                                         )
                                     },
                                     onPlayEpisode = { item, ep ->
@@ -219,6 +245,11 @@ class MainActivity : ComponentActivity() {
                                             kind = MediaKind.SERIES,
                                             artworkUrl = ep.stillUrl ?: item.backdropUrl ?: item.posterUrl,
                                             nextEpisode = nextEp,
+                                            year = item.year,
+                                            openSubtitlesApiKey = settings.openSubtitlesApiKey,
+                                            initialResizeMode = settings.aspectRatioMode,
+                                            autoPlayNext = settings.autoPlayNextEpisode,
+                                            preferredSubtitleLang = settings.preferredSubtitleLang,
                                         )
                                     },
                                     onToggleWatchlist = { item ->
@@ -227,6 +258,39 @@ class MainActivity : ComponentActivity() {
                                             detailItem = detailItem?.copy(isInWatchlist = !item.isInWatchlist)
                                         }
                                     },
+                                    onMarkWatched = { item, watched ->
+                                        scope.launch {
+                                            repository.markWatched(item, watched)
+                                            detailItem = detailItem?.copy(progress = if (watched) com.cineo.core.model.WatchProgress(item.mergeKey, item.id, kind = item.kind, title = item.cleanTitle, positionMs = 1L, durationMs = 1L, completed = true) else null)
+                                        }
+                                    },
+                                    onDownloadMovie = { item, source ->
+                                        scope.launch {
+                                            if (offlineManager.getLocalFile(item.id) != null) {
+                                                offlineManager.deleteDownload(item.id)
+                                            } else {
+                                                offlineManager.download(
+                                                    itemId = item.id,
+                                                    title = item.cleanTitle,
+                                                    url = source?.streamUrl ?: item.streamUrl,
+                                                    extension = source?.containerExtension ?: item.containerExtension,
+                                                )
+                                            }
+                                        }
+                                    },
+                                    downloadLabel = dlLabel,
+                                )
+                            }
+                        }
+
+                        selectedService != null -> {
+                            Box(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+                                MobileServiceScreen(
+                                    service = selectedService!!,
+                                    repository = repository,
+                                    hasTmdbKey = settings.tmdbApiKey.isNotBlank(),
+                                    onBack = { selectedService = null },
+                                    onOpenDetail = { item -> detailItem = item; detailItemId = item.id },
                                 )
                             }
                         }
@@ -275,10 +339,17 @@ class MainActivity : ComponentActivity() {
                                                         kind = matched.kind,
                                                         artworkUrl = matched.backdropUrl ?: matched.posterUrl,
                                                         sources = matched.alternateSources,
+                                                        year = matched.year,
+                                                        openSubtitlesApiKey = settings.openSubtitlesApiKey,
+                                                        initialResizeMode = settings.aspectRatioMode,
+                                                        autoPlayNext = settings.autoPlayNextEpisode,
+                                                        preferredSubtitleLang = settings.preferredSubtitleLang,
                                                     )
                                                 }
                                             }
                                         },
+                                        onRemoveProgress = { key -> scope.launch { repository.removeContinueWatching(key) } },
+                                        onSelectService = { svc -> selectedService = svc },
                                         onNavigateTab = { tab -> activeTab = tab },
                                         onOpenSettings = { showSettings = true },
                                     )

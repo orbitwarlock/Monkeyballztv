@@ -9,6 +9,7 @@ import com.cineo.core.model.LanguagePreference
 import com.cineo.core.model.MediaKind
 import com.cineo.core.model.MetadataEnrichment
 import com.cineo.core.model.PlaylistAccount
+import com.cineo.core.model.StreamingService
 import com.cineo.core.model.TitleCleaner
 import com.cineo.core.model.VodCategory
 import com.cineo.core.model.VodEpisode
@@ -355,6 +356,8 @@ class CineoDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
         orderBy: String = "added_at DESC",
         limit: Int = 250,
         offset: Int = 0,
+        hiddenCategories: Set<String> = emptySet(),
+        hideAdult: Boolean = false,
     ): List<VodItem> {
         val clauses = mutableListOf<String>()
         val args = mutableListOf<String>()
@@ -369,6 +372,15 @@ class CineoDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
         if (!categoryName.isNullOrBlank() && categoryName != "All") {
             clauses.add("LOWER(cat_name) = ?")
             args.add(categoryName.lowercase())
+        }
+        if (hiddenCategories.isNotEmpty()) {
+            val capped = hiddenCategories.take(60)
+            val placeholders = capped.joinToString(",") { "?" }
+            clauses.add("LOWER(cat_name) NOT IN ($placeholders)")
+            args.addAll(capped.map { it.lowercase() })
+        }
+        if (hideAdult) {
+            clauses.add("LOWER(cat_name) NOT LIKE '%xxx%' AND LOWER(cat_name) NOT LIKE '%adult%' AND LOWER(cat_name) NOT LIKE '%18+%' AND LOWER(cat_name) NOT LIKE '%porn%' AND LOWER(cat_name) NOT LIKE '%erotic%'")
         }
         val ftsMatch = buildFtsMatchQuery(searchQuery)
         if (ftsMatch != null) {
@@ -593,8 +605,96 @@ class CineoDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
         }
     }
 
+    fun getVodItemsByService(
+        service: StreamingService,
+        playlistId: String? = null,
+        tmdbMatchedTitles: Set<String> = emptySet(),
+        languagePreference: LanguagePreference = LanguagePreference.EN_THEN_ES,
+        limit: Int = 200,
+        hiddenCategories: Set<String> = emptySet(),
+        hideAdult: Boolean = false,
+    ): List<VodItem> {
+        val clauses = mutableListOf<String>()
+        val args = mutableListOf<String>()
+        if (playlistId != null) {
+            clauses.add("playlist_id = ?")
+            args.add(playlistId)
+        }
+        if (hiddenCategories.isNotEmpty()) {
+            val capped = hiddenCategories.take(60)
+            clauses.add("LOWER(cat_name) NOT IN (${capped.joinToString(",") { "?" }})")
+            args.addAll(capped.map { it.lowercase() })
+        }
+        if (hideAdult) {
+            clauses.add("LOWER(cat_name) NOT LIKE '%xxx%' AND LOWER(cat_name) NOT LIKE '%adult%' AND LOWER(cat_name) NOT LIKE '%18+%' AND LOWER(cat_name) NOT LIKE '%porn%' AND LOWER(cat_name) NOT LIKE '%erotic%'")
+        }
+        val orParts = mutableListOf<String>()
+        service.keywords.forEach { kw ->
+            val like = "%${kw.lowercase()}%"
+            orParts.add("LOWER(cat_name) LIKE ?")
+            args.add(like)
+            orParts.add("LOWER(raw_title) LIKE ?")
+            args.add(like)
+        }
+        if (tmdbMatchedTitles.isNotEmpty()) {
+            val cappedTitles = tmdbMatchedTitles.take(120)
+            orParts.add("clean_title_lc IN (${cappedTitles.joinToString(",") { "?" }})")
+            args.addAll(cappedTitles.map { it.lowercase() })
+        }
+        if (orParts.isNotEmpty()) clauses.add("(${orParts.joinToString(" OR ")})")
+        val langOrderSql = if (languagePreference.order.isNotEmpty()) {
+            val whenParts = languagePreference.order.mapIndexed { idx, code -> "WHEN '$code' THEN $idx" }.joinToString(" ")
+            "CASE lang_code $whenParts WHEN 'OTHER' THEN ${languagePreference.order.size} ELSE ${languagePreference.order.size + 1} END ASC, "
+        } else ""
+        val where = if (clauses.isEmpty()) "" else " WHERE ${clauses.joinToString(" AND ")}"
+        return queryItems("SELECT $VOD_COLUMNS FROM vod_items$where ORDER BY ${langOrderSql}COALESCE(rating, 0) DESC, added_at DESC LIMIT $limit", args.toTypedArray())
+    }
+
+    fun getVodItemsByCleanTitles(
+        titles: Collection<String>,
+        playlistId: String? = null,
+        limit: Int = 100,
+    ): List<VodItem> {
+        if (titles.isEmpty()) return emptyList()
+        val capped = titles.map { it.lowercase() }.distinct().take(120)
+        val args = mutableListOf<String>()
+        val clauses = mutableListOf("clean_title_lc IN (${capped.joinToString(",") { "?" }})")
+        args.addAll(capped)
+        if (playlistId != null) {
+            clauses.add("playlist_id = ?")
+            args.add(playlistId)
+        }
+        return queryItems("SELECT $VOD_COLUMNS FROM vod_items WHERE ${clauses.joinToString(" AND ")} LIMIT $limit", args.toTypedArray())
+    }
+
     fun getProgressList(): List<WatchProgress> =
         readJsonList("SELECT payload FROM watch_progress ORDER BY updated_at DESC") { json.decodeFromString(it) }
+
+    fun deleteProgress(mediaKey: String) {
+        writableDatabase.delete("watch_progress", "media_key = ?", arrayOf(mediaKey))
+    }
+
+    fun clearItemProgress(itemId: String) {
+        writableDatabase.delete("watch_progress", "item_id = ?", arrayOf(itemId))
+    }
+
+    fun countEnrichments(): Int = runCatching {
+        readableDatabase.rawQuery("SELECT COUNT(*) FROM enrichments", null).use { c ->
+            if (c.moveToFirst()) c.getInt(0) else 0
+        }
+    }.getOrDefault(0)
+
+    fun countCategories(): Int = runCatching {
+        readableDatabase.rawQuery("SELECT COUNT(*) FROM categories", null).use { c ->
+            if (c.moveToFirst()) c.getInt(0) else 0
+        }
+    }.getOrDefault(0)
+
+    fun databaseSizeBytes(context: Context): Long = runCatching {
+        val main = context.getDatabasePath(DB_NAME)
+        val wal = java.io.File("${main.absolutePath}-wal")
+        (if (main.exists()) main.length() else 0L) + (if (wal.exists()) wal.length() else 0L)
+    }.getOrDefault(0L)
 
     fun upsertProgress(progress: WatchProgress) {
         val cv = ContentValues().apply {

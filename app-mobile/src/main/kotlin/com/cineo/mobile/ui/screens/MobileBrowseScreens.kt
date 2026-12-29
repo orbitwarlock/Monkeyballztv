@@ -23,11 +23,14 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -51,6 +54,7 @@ import androidx.compose.ui.unit.sp
 import com.cineo.core.data.CineoRepository
 import com.cineo.core.data.CineoSnapshot
 import com.cineo.core.model.MediaKind
+import com.cineo.core.model.StreamingService
 import com.cineo.core.model.VodItem
 import com.cineo.mobile.ui.components.PosterCard
 import com.cineo.mobile.ui.theme.LocalCineoPalette
@@ -296,6 +300,83 @@ fun MobileMyListScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 items(snapshot.watchlistItems, key = { it.id }, contentType = { "poster" }) { item ->
+                    PosterCard(item = item, width = 108.dp, height = 160.dp, onClick = { onOpenDetail(item) })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun MobileServiceScreen(
+    service: StreamingService,
+    repository: CineoRepository,
+    hasTmdbKey: Boolean,
+    onBack: () -> Unit,
+    onOpenDetail: (VodItem) -> Unit,
+) {
+    val palette = LocalCineoPalette.current
+    val brandColor = Color(service.brandHex)
+    var items by remember(service) { mutableStateOf<List<VodItem>>(emptyList()) }
+    var loading by remember(service) { mutableStateOf(true) }
+
+    LaunchedEffect(service) {
+        loading = true
+        items = repository.queryByStreamingService(service, limit = 120, useTmdbIfAvailable = hasTmdbKey)
+        loading = false
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.background)
+            .padding(top = 12.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = palette.textPrimary)
+            }
+            Surface(color = brandColor.copy(alpha = 0.25f), shape = RoundedCornerShape(10.dp), border = BorderStroke(1.dp, brandColor)) {
+                Text(
+                    text = service.displayName,
+                    color = palette.textPrimary,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Black,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                )
+            }
+            Spacer(Modifier.weight(1f))
+            Text("${items.size} titles", color = palette.textSecondary, fontSize = 12.sp, modifier = Modifier.padding(end = 12.dp))
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = if (hasTmdbKey) "Matched via Xtream categories + TMDB Watch Providers" else "Matched via Xtream categories (add a free TMDB key in Settings for full catalog matching)",
+            color = palette.textSecondary,
+            fontSize = 11.sp,
+            modifier = Modifier.padding(horizontal = 18.dp),
+        )
+        Spacer(Modifier.height(12.dp))
+        when {
+            loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = brandColor)
+            }
+            items.isEmpty() -> Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
+                Text(
+                    text = "No ${service.displayName} titles found yet in your playlist. Add a free TMDB API key in Settings to match movies & shows automatically.",
+                    color = palette.textSecondary,
+                    fontSize = 13.sp,
+                )
+            }
+            else -> LazyVerticalGrid(
+                columns = GridCells.Fixed(3),
+                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 110.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                items(items, key = { it.id }, contentType = { "poster" }) { item ->
                     PosterCard(item = item, width = 108.dp, height = 160.dp, onClick = { onOpenDetail(item) })
                 }
             }

@@ -23,6 +23,32 @@ enum class LanguagePreference(val displayName: String, val subtitle: String, val
 enum class MediaKind { MOVIE, SERIES }
 
 @Serializable
+enum class StreamingService(
+    val displayName: String,
+    val shortLabel: String,
+    val brandHex: Long,
+    val tmdbProviderId: Int,
+    val keywords: List<String>,
+) {
+    NETFLIX("Netflix", "Netflix", 0xFFE50914, 8, listOf("netflix", "nf ", "[nf]", "(nf)", "nfx")),
+    PRIME("Prime Video", "Prime", 0xFF00A8E1, 9, listOf("prime", "amazon", "amz", "amzn", "prime video")),
+    MAX("HBO Max", "Max", 0xFF7B2CBF, 1899, listOf("hbo", "hbo max", "max ", "[max]", "(max)")),
+    DISNEY("Disney+", "Disney+", 0xFF113CCF, 337, listOf("disney", "dsnp", "disney+")),
+    APPLE_TV("Apple TV+", "Apple TV+", 0xFF1F2937, 350, listOf("apple tv", "atvp", "appletv", "apple+")),
+    HULU("Hulu", "Hulu", 0xFF1CE783, 15, listOf("hulu")),
+    PARAMOUNT("Paramount+", "Paramount+", 0xFF0064FF, 531, listOf("paramount", "pmtp", "paramount+")),
+    PEACOCK("Peacock", "Peacock", 0xFF0F172A, 386, listOf("peacock", "pck")),
+}
+
+@Serializable
+data class UserProfile(
+    val id: String = "default",
+    val name: String = "Main",
+    val isKids: Boolean = false,
+    val avatarHex: Long = 0xFF3B82F6,
+)
+
+@Serializable
 data class PlaylistAccount(
     val id: String,
     val name: String,
@@ -98,6 +124,7 @@ data class VodItem(
     val accentHex: Long = 0xFF1E3A8A,
     val secondaryAccentHex: Long = 0xFF312E81,
     val canonicalMergeKey: String = "",
+    val providerTags: List<String> = emptyList(),
     val isInWatchlist: Boolean = false,
     val progress: WatchProgress? = null,
 ) {
@@ -179,6 +206,7 @@ data class AppSettings(
     val enableItunesEnrichment: Boolean = true,
     val tmdbApiKey: String = "",
     val omdbApiKey: String = "",
+    val openSubtitlesApiKey: String = "",
     val traktClientId: String = "",
     val traktClientSecret: String = "",
     val traktAccessToken: String = "",
@@ -187,8 +215,15 @@ data class AppSettings(
     val autoPlayNextEpisode: Boolean = true,
     val preferHardwareDecoder: Boolean = true,
     val preferredSubtitleLang: String = "en",
+    val aspectRatioMode: Int = 0,
     val languagePreference: LanguagePreference = LanguagePreference.EN_THEN_ES,
     val liteMode: Boolean = false,
+    val hideAdultCategories: Boolean = true,
+    val pinCode: String = "",
+    val activeProfileId: String = "default",
+    val profiles: List<UserProfile> = listOf(UserProfile()),
+    val hiddenCategoryNames: Set<String> = emptySet(),
+    val excludedSyncCategoryIds: Set<String> = emptySet(),
     val languageBackfillDone: Boolean = false,
     val lastSyncMessage: String = "Monkeyballz TV demo catalog ready",
     val lastSyncedAt: Long = 0L,
@@ -196,13 +231,21 @@ data class AppSettings(
 
 @Serializable
 data class SyncBundle(
-    val version: Int = 1,
+    val version: Int = 2,
     val exportedAt: Long = System.currentTimeMillis(),
     val appName: String = "Monkeyballz TV",
     val playlists: List<PlaylistAccount> = emptyList(),
     val watchlistKeys: List<String> = emptyList(),
     val progressList: List<WatchProgress> = emptyList(),
     val themeId: CineoThemeId = CineoThemeId.DARK_CINEMA,
+    val languagePreference: LanguagePreference = LanguagePreference.EN_THEN_ES,
+    val hiddenCategoryNames: Set<String> = emptySet(),
+    val tmdbApiKey: String = "",
+    val omdbApiKey: String = "",
+    val openSubtitlesApiKey: String = "",
+    val traktClientId: String = "",
+    val traktAccessToken: String = "",
+    val traktUsername: String = "",
 )
 
 @Serializable
@@ -227,4 +270,9 @@ data class PlaybackRequest(
     val artworkUrl: String?,
     val sources: List<VodSourceOption> = emptyList(),
     val nextEpisode: VodEpisode? = null,
+    val year: Int? = null,
+    val openSubtitlesApiKey: String = "",
+    val initialResizeMode: Int = 0,
+    val autoPlayNext: Boolean = true,
+    val preferredSubtitleLang: String = "en",
 )

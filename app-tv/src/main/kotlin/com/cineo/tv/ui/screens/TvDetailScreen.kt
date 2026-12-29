@@ -26,9 +26,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.DoneAll
+import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.ui.platform.LocalContext
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -67,8 +72,10 @@ fun TvDetailScreen(
     onPlayMovie: (VodItem, VodSourceOption?) -> Unit,
     onPlayEpisode: (VodItem, VodEpisode) -> Unit,
     onToggleWatchlist: (VodItem) -> Unit,
+    onMarkWatched: ((VodItem, Boolean) -> Unit)? = null,
 ) {
     val palette = LocalTvPalette.current
+    val context = LocalContext.current
     if (item == null) {
         Box(Modifier.fillMaxSize().background(palette.background), contentAlignment = Alignment.Center) {
             CircularProgressIndicator(color = palette.accent)
@@ -203,6 +210,25 @@ fun TvDetailScreen(
                             icon = if (item.isInWatchlist) Icons.Rounded.Check else Icons.Rounded.Add,
                             onClick = { onToggleWatchlist(item) },
                         )
+                        if (onMarkWatched != null) {
+                            val isWatched = item.progress?.completed == true
+                            TvFocusButton(
+                                label = if (isWatched) "Watched" else "Mark Watched",
+                                icon = Icons.Rounded.DoneAll,
+                                onClick = { onMarkWatched(item, !isWatched) },
+                            )
+                        }
+                        if (!item.trailerUrl.isNullOrBlank()) {
+                            TvFocusButton(
+                                label = "Trailer",
+                                icon = Icons.Rounded.Movie,
+                                onClick = {
+                                    runCatching {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(item.trailerUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                    }
+                                },
+                            )
+                        }
                         if (item.alternateSources.size > 1) {
                             val activeSrc = item.alternateSources.getOrNull(sourceIndex)
                             val srcLabel = buildList {

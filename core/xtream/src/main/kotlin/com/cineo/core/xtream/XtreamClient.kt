@@ -228,6 +228,7 @@ class XtreamClient(
         onClearKind: (String, MediaKind) -> Unit,
         onCategoriesBatch: (List<VodCategory>) -> Unit,
         onItemsBatch: (List<VodItem>) -> Unit,
+        excludedCategoryIds: Set<String> = emptySet(),
     ): XtreamSyncResult = withContext(Dispatchers.IO) {
         onProgress("Authenticating with server...", 0)
         val verified = authenticate(account)
@@ -270,6 +271,7 @@ class XtreamClient(
             var cleared = false
             streamJsonObjects(apiUrl(base, verified.username, verified.password, "get_vod_streams"), "movies") { reader ->
                 val item = readMovieObject(reader, verified, base, categoryLookup, now, sevenDaysMs) ?: return@streamJsonObjects
+                if (item.categoryId in excludedCategoryIds) return@streamJsonObjects
                 if (!cleared) {
                     cleared = true
                     onClearKind(verified.id, MediaKind.MOVIE)
@@ -302,6 +304,7 @@ class XtreamClient(
             var cleared = false
             streamJsonObjects(apiUrl(base, verified.username, verified.password, "get_series"), "series") { reader ->
                 val item = readSeriesObject(reader, verified, categoryLookup, now, sevenDaysMs) ?: return@streamJsonObjects
+                if (item.categoryId in excludedCategoryIds) return@streamJsonObjects
                 if (!cleared) {
                     cleared = true
                     onClearKind(verified.id, MediaKind.SERIES)

@@ -8,9 +8,11 @@ import com.cineo.core.model.LanguagePreference
 import com.cineo.core.model.MediaKind
 import com.cineo.core.model.MetadataEnrichment
 import com.cineo.core.model.PlaylistAccount
+import com.cineo.core.model.StreamingService
 import com.cineo.core.model.SyncBundle
 import com.cineo.core.model.TitleCleaner
 import com.cineo.core.model.TraktDeviceCode
+import com.cineo.core.model.UserProfile
 import com.cineo.core.model.VodCategory
 import com.cineo.core.model.VodEpisode
 import com.cineo.core.model.VodItem
@@ -61,6 +63,10 @@ class CineoRepository private constructor(context: Context) {
     private val traktClient = TraktSyncClient()
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = true; encodeDefaults = true }
     private val mutex = Mutex()
+
+    init {
+        CineoLogger.init(appContext)
+    }
 
     val settings: Flow<AppSettings> = settingsStore.settings
 
@@ -149,6 +155,7 @@ class CineoRepository private constructor(context: Context) {
                 statusMessage = null,
             )
 
+            val excludedCats = settings.first().excludedSyncCategoryIds
             val result = xtreamClient.syncVodCatalogStreaming(
                 account = account,
                 onProgress = { stage, count ->
@@ -170,7 +177,9 @@ class CineoRepository private constructor(context: Context) {
                 onItemsBatch = { batch ->
                     db.insertVodItemsBatch(batch)
                 },
+                excludedCategoryIds = excludedCats,
             )
+            CineoLogger.log("Sync", "${account.name}: ${result.movieCount}M / ${result.seriesCount}S")
 
             mutex.withLock {
                 val finalMovies = if (result.moviesFetched) result.movieCount else db.countItems(account.id, MediaKind.MOVIE)
@@ -242,6 +251,7 @@ class CineoRepository private constructor(context: Context) {
     ): List<VodItem> = withContext(Dispatchers.IO) {
         val currentSettings = settings.first()
         val langPref = currentSettings.languagePreference
+        val hideAdult = currentSettings.hideAdultCategories || currentSettings.profiles.firstOrNull { it.id == currentSettings.activeProfileId }?.isKids == true
         val orderBy = when (sortMode) {
             "Top Rated" -> "COALESCE(rating, 0) DESC, added_at DESC"
             "Newest" -> "COALESCE(year, 0) DESC, added_at DESC"
@@ -259,6 +269,8 @@ class CineoRepository private constructor(context: Context) {
             orderBy = orderBy,
             limit = limit * 2,
             offset = offset,
+            hiddenCategories = currentSettings.hiddenCategoryNames,
+            hideAdult = hideAdult,
         )
         val grouped = groupByRelease(raw, langPref).take(limit)
         val enrichments = db.getEnrichmentsForMergeKeys(grouped.map { it.mergeKey })
@@ -269,6 +281,201 @@ class CineoRepository private constructor(context: Context) {
                 progress = progressByItem[withEnrich.id],
             )
         }
+    }
+
+    suspend fun queryByStreamingService(
+        service: StreamingService,
+        limit: Int = 120,
+        useTmdbIfAvailable: Boolean = true,
+    ): List<VodItem> = withContext(Dispatchers.IO) {
+        val currentSettings = settings.first()
+        val hideAdult = currentSettings.hideAdultCategories || currentSettings.profiles.firstOrNull { it.id == currentSettings.activeProfileId }?.isKids == true
+        val tmdbTitles = if (useTmdbIfAvailable && currentSettings.tmdbApiKey.isNotBlank()) {
+            metadataEnricher.fetchTmdbWatchProviderTitles(service, currentSettings.tmdbApiKey)
+        } else {
+            emptySet()
+        }
+        val watchlistKeys = db.getWatchlistKeys()
+        val progressByItem = db.getProgressList().groupBy { it.itemId }.mapValues { it.value.maxByOrNull { p -> p.updatedAt } }
+        val raw = db.getVodItemsByService(
+            service = service,
+            playlistId = currentSettings.activePlaylistId,
+            tmdbMatchedTitles = tmdbTitles,
+            languagePreference = currentSettings.languagePreference,
+            limit = limit * 2,
+            hiddenCategories = currentSettings.hiddenCategoryNames,
+            hideAdult = hideAdult,
+        )
+        val grouped = groupByRelease(raw, currentSettings.languagePreference).take(limit)
+        val enrichments = db.getEnrichmentsForMergeKeys(grouped.map { it.mergeKey })
+        grouped.map { base ->
+            val withEnrich = enrichments[base.mergeKey]?.let { applyEnrichment(base, it) } ?: base
+            withEnrich.copy(
+                isInWatchlist = withEnrich.mergeKey in watchlistKeys,
+                progress = progressByItem[withEnrich.id],
+            )
+        }
+    }
+
+    suspend fun removeContinueWatching(mediaKey: String) = withContext(Dispatchers.IO) {
+        db.deleteProgress(mediaKey)
+        val current = _snapshot.value
+        val removed = current.continueWatching.firstOrNull { it.mediaKey == mediaKey }
+        val nextContinue = current.continueWatching.filterNot { it.mediaKey == mediaKey }
+        val nextItems = if (removed != null) {
+            current.items.map { if (it.id == removed.itemId && it.progress?.mediaKey == mediaKey) it.copy(progress = null) else it }
+        } else current.items
+        val nextMap = if (removed != null) {
+            val cur = current.itemsById[removed.itemId]
+            if (cur != null && cur.progress?.mediaKey == mediaKey) current.itemsById + (removed.itemId to cur.copy(progress = null))
+            else current.itemsById
+        } else current.itemsById
+        _snapshot.value = current.copy(
+            items = nextItems,
+            itemsById = nextMap,
+            continueWatching = nextContinue,
+        )
+        CineoLogger.log("Progress", "Removed '$mediaKey' from Continue Watching")
+    }
+
+    suspend fun markWatched(item: VodItem, watched: Boolean) = withContext(Dispatchers.IO) {
+        if (!watched) {
+            db.clearItemProgress(item.id)
+        } else {
+            val dur = (item.durationMinutes ?: 90) * 60_000L
+            db.upsertProgress(
+                WatchProgress(
+                    mediaKey = item.mergeKey,
+                    itemId = item.id,
+                    kind = item.kind,
+                    title = item.cleanTitle,
+                    subtitle = if (item.kind == MediaKind.MOVIE) "Watched" else "Series watched",
+                    artworkUrl = item.backdropUrl ?: item.posterUrl,
+                    positionMs = dur,
+                    durationMs = dur,
+                    completed = true,
+                ),
+            )
+        }
+        mutex.withLock { reloadLocked(if (watched) "Marked '${item.cleanTitle}' watched" else "Marked '${item.cleanTitle}' unwatched") }
+    }
+
+    suspend fun markEpisodeWatched(item: VodItem, ep: VodEpisode, watched: Boolean) = withContext(Dispatchers.IO) {
+        val key = "${item.mergeKey}:S${ep.seasonNumber}:E${ep.episodeNumber}"
+        if (!watched) {
+            db.deleteProgress(key)
+        } else {
+            val dur = (ep.durationMinutes ?: 45) * 60_000L
+            db.upsertProgress(
+                WatchProgress(
+                    mediaKey = key,
+                    itemId = item.id,
+                    episodeId = ep.id,
+                    kind = MediaKind.SERIES,
+                    title = item.cleanTitle,
+                    subtitle = "S${ep.seasonNumber}:E${ep.episodeNumber} • ${ep.title}",
+                    artworkUrl = ep.stillUrl ?: item.backdropUrl ?: item.posterUrl,
+                    positionMs = dur,
+                    durationMs = dur,
+                    completed = true,
+                ),
+            )
+        }
+        mutex.withLock { reloadLocked() }
+    }
+
+    suspend fun markSeasonWatched(item: VodItem, episodes: List<VodEpisode>, seasonNumber: Int, watched: Boolean) = withContext(Dispatchers.IO) {
+        episodes.filter { it.seasonNumber == seasonNumber }.forEach { ep ->
+            val key = "${item.mergeKey}:S${ep.seasonNumber}:E${ep.episodeNumber}"
+            if (!watched) {
+                db.deleteProgress(key)
+            } else {
+                val dur = (ep.durationMinutes ?: 45) * 60_000L
+                db.upsertProgress(
+                    WatchProgress(
+                        mediaKey = key,
+                        itemId = item.id,
+                        episodeId = ep.id,
+                        kind = MediaKind.SERIES,
+                        title = item.cleanTitle,
+                        subtitle = "S${ep.seasonNumber}:E${ep.episodeNumber} • ${ep.title}",
+                        artworkUrl = ep.stillUrl ?: item.backdropUrl ?: item.posterUrl,
+                        positionMs = dur,
+                        durationMs = dur,
+                        completed = true,
+                    ),
+                )
+            }
+        }
+        mutex.withLock { reloadLocked(if (watched) "Marked Season $seasonNumber watched" else "Marked Season $seasonNumber unwatched") }
+    }
+
+    suspend fun toggleHiddenCategory(cleanName: String) = withContext(Dispatchers.IO) {
+        settingsStore.update { cur ->
+            val next = if (cleanName in cur.hiddenCategoryNames) cur.hiddenCategoryNames - cleanName
+            else cur.hiddenCategoryNames + cleanName
+            cur.copy(hiddenCategoryNames = next)
+        }
+        mutex.withLock { reloadLocked("Updated hidden categories") }
+    }
+
+    suspend fun toggleExcludedSyncCategory(categoryId: String) = withContext(Dispatchers.IO) {
+        settingsStore.update { cur ->
+            val next = if (categoryId in cur.excludedSyncCategoryIds) cur.excludedSyncCategoryIds - categoryId
+            else cur.excludedSyncCategoryIds + categoryId
+            cur.copy(excludedSyncCategoryIds = next)
+        }
+    }
+
+    suspend fun switchProfile(profileId: String) = withContext(Dispatchers.IO) {
+        settingsStore.update { it.copy(activeProfileId = profileId) }
+        mutex.withLock { reloadLocked("Switched profile") }
+    }
+
+    suspend fun addProfile(name: String, isKids: Boolean) = withContext(Dispatchers.IO) {
+        val clean = name.trim().ifBlank { if (isKids) "Kids" else "Profile" }
+        val newProfile = UserProfile(
+            id = UUID.randomUUID().toString().take(8),
+            name = clean,
+            isKids = isKids,
+            avatarHex = if (isKids) 0xFF10B981 else 0xFF8B5CF6,
+        )
+        settingsStore.update { it.copy(profiles = it.profiles + newProfile, activeProfileId = newProfile.id) }
+        mutex.withLock { reloadLocked("Added profile: $clean") }
+    }
+
+    suspend fun rebuildSearchIndex() = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            db.rebuildFtsIndex()
+            reloadLocked("Search index rebuilt")
+        }
+        CineoLogger.log("DB", "Rebuilt FTS4 search index")
+    }
+
+    suspend fun getDiagnosticsSummary(): Map<String, String> = withContext(Dispatchers.IO) {
+        val s = settings.first()
+        val dbMb = db.databaseSizeBytes(appContext) / (1024.0 * 1024.0)
+        val offlineMb = OfflineDownloadManager.getInstance(appContext).totalUsedBytes() / (1024.0 * 1024.0)
+        linkedMapOf(
+            "Movies Indexed" to db.countItems(s.activePlaylistId, MediaKind.MOVIE).toString(),
+            "Series Indexed" to db.countItems(s.activePlaylistId, MediaKind.SERIES).toString(),
+            "Categories" to db.countCategories().toString(),
+            "Cached Enrichments" to db.countEnrichments().toString(),
+            "SQLite DB Size" to String.format("%.2f MB", dbMb),
+            "Offline Downloads" to String.format("%.2f MB", offlineMb),
+            "Hidden Categories" to s.hiddenCategoryNames.size.toString(),
+            "Excluded from Sync" to s.excludedSyncCategoryIds.size.toString(),
+            "Last Sync" to s.lastSyncMessage,
+        )
+    }
+
+    suspend fun fetchTmdbDiscoveryTitles(): List<VodItem> = withContext(Dispatchers.IO) {
+        val s = settings.first()
+        if (s.tmdbApiKey.isBlank()) return@withContext emptyList()
+        val trending = metadataEnricher.fetchTmdbTrendingTitles(s.tmdbApiKey)
+        if (trending.isEmpty()) return@withContext emptyList()
+        val raw = db.getVodItemsByCleanTitles(trending, s.activePlaylistId, limit = 80)
+        groupByRelease(raw, s.languagePreference).take(24)
     }
 
     suspend fun toggleWatchlist(item: VodItem) = withContext(Dispatchers.IO) {
@@ -301,6 +508,30 @@ class CineoRepository private constructor(context: Context) {
         val updatedContinue = (listOf(progress) + current.continueWatching.filterNot { it.mediaKey == progress.mediaKey })
             .filter { !it.completed && it.fraction in 0.01f..0.95f }
             .sortedByDescending { it.updatedAt }
+
+        // Smart "Up Next": when a series episode completes, surface the next cached episode in Continue Watching!
+        val finalContinue = if (progress.completed && progress.kind == MediaKind.SERIES && progress.episodeId != null) {
+            val eps = db.getEpisodes(progress.itemId)
+            val idx = eps.indexOfFirst { it.id == progress.episodeId }
+            val nextEp = if (idx >= 0 && idx + 1 < eps.size) eps[idx + 1] else null
+            if (nextEp != null) {
+                val upNext = WatchProgress(
+                    mediaKey = "${progress.mediaKey.substringBefore(":S")}:S${nextEp.seasonNumber}:E${nextEp.episodeNumber}",
+                    itemId = progress.itemId,
+                    episodeId = nextEp.id,
+                    kind = MediaKind.SERIES,
+                    title = progress.title,
+                    subtitle = "Up Next • S${nextEp.seasonNumber}:E${nextEp.episodeNumber}",
+                    artworkUrl = nextEp.stillUrl ?: progress.artworkUrl,
+                    positionMs = 1_000L,
+                    durationMs = (nextEp.durationMinutes ?: 45) * 60_000L,
+                    completed = false,
+                )
+                db.upsertProgress(upNext)
+                (listOf(upNext) + updatedContinue.filterNot { it.mediaKey == upNext.mediaKey }).sortedByDescending { it.updatedAt }
+            } else updatedContinue
+        } else updatedContinue
+
         val existingItem = current.itemsById[progress.itemId]
         val nextItems = if (existingItem != null) {
             current.items.map { if (it.id == progress.itemId) it.copy(progress = progress) else it }
@@ -315,7 +546,7 @@ class CineoRepository private constructor(context: Context) {
         _snapshot.value = current.copy(
             items = nextItems,
             itemsById = nextMap,
-            continueWatching = updatedContinue,
+            continueWatching = finalContinue,
         )
 
         if (pushRemote || progress.completed) {
@@ -434,6 +665,14 @@ class CineoRepository private constructor(context: Context) {
             watchlistKeys = db.getWatchlistKeys().toList(),
             progressList = db.getProgressList(),
             themeId = current.themeId,
+            languagePreference = current.languagePreference,
+            hiddenCategoryNames = current.hiddenCategoryNames,
+            tmdbApiKey = current.tmdbApiKey,
+            omdbApiKey = current.omdbApiKey,
+            openSubtitlesApiKey = current.openSubtitlesApiKey,
+            traktClientId = current.traktClientId,
+            traktAccessToken = current.traktAccessToken,
+            traktUsername = current.traktUsername,
         )
         json.encodeToString(bundle)
     }
@@ -445,15 +684,24 @@ class CineoRepository private constructor(context: Context) {
                 bundle.playlists.forEach(db::upsertPlaylist)
                 bundle.watchlistKeys.forEach { db.setInWatchlist(it, true) }
                 bundle.progressList.forEach(db::upsertProgress)
-                settingsStore.update {
-                    it.copy(
+                settingsStore.update { cur ->
+                    cur.copy(
                         themeId = bundle.themeId,
+                        languagePreference = bundle.languagePreference,
+                        hiddenCategoryNames = cur.hiddenCategoryNames + bundle.hiddenCategoryNames,
+                        tmdbApiKey = bundle.tmdbApiKey.ifBlank { cur.tmdbApiKey },
+                        omdbApiKey = bundle.omdbApiKey.ifBlank { cur.omdbApiKey },
+                        openSubtitlesApiKey = bundle.openSubtitlesApiKey.ifBlank { cur.openSubtitlesApiKey },
+                        traktClientId = bundle.traktClientId.ifBlank { cur.traktClientId },
+                        traktAccessToken = bundle.traktAccessToken.ifBlank { cur.traktAccessToken },
+                        traktUsername = bundle.traktUsername.ifBlank { cur.traktUsername },
                         lastSyncMessage = "Imported ${bundle.progressList.size} progress items & ${bundle.watchlistKeys.size} saved titles",
                         lastSyncedAt = System.currentTimeMillis(),
                     )
                 }
                 reloadLocked("Sync bundle imported")
             }
+            CineoLogger.log("Sync", "Imported bundle: ${bundle.playlists.size} playlists, ${bundle.watchlistKeys.size} saved, ${bundle.progressList.size} progress")
             "Imported ${bundle.progressList.size} progress items, ${bundle.watchlistKeys.size} watchlist titles, ${bundle.playlists.size} playlists"
         }
     }
@@ -487,28 +735,67 @@ class CineoRepository private constructor(context: Context) {
             return@withContext Result.failure(IllegalStateException("Connect Trakt in Settings first"))
         }
         runCatching {
-            val remoteTitles = traktClient.fetchWatchlistTitles(s.traktClientId, s.traktAccessToken)
-                .map { it.lowercase() }
-                .toSet()
-            var matched = 0
+            val pulled = traktClient.pullFullSync(s.traktClientId, s.traktAccessToken)
+            var matchedWatchlist = 0
+            var matchedProgress = 0
             mutex.withLock {
-                remoteTitles.forEach { title ->
+                pulled.watchlistTitles.forEach { title ->
                     db.getVodItems(searchQuery = title, limit = 3).forEach { item ->
                         if (item.cleanTitle.lowercase() == title) {
                             db.setInWatchlist(item.mergeKey, true)
-                            matched++
+                            matchedWatchlist++
                         }
                     }
                 }
-                reloadLocked("Trakt synced ($matched matched)")
+                pulled.playbackEntries.forEach { entry ->
+                    db.getVodItems(kind = entry.kind, searchQuery = entry.title, limit = 2).firstOrNull {
+                        it.cleanTitle.equals(entry.title, ignoreCase = true)
+                    }?.let { item ->
+                        val dur = (item.durationMinutes ?: if (entry.kind == MediaKind.MOVIE) 100 else 45) * 60_000L
+                        val pos = (dur * (entry.progressPercent / 100.0)).toLong().coerceIn(0L, dur)
+                        val key = if (entry.season != null && entry.episode != null) "${item.mergeKey}:S${entry.season}:E${entry.episode}" else item.mergeKey
+                        db.upsertProgress(
+                            WatchProgress(
+                                mediaKey = key,
+                                itemId = item.id,
+                                kind = item.kind,
+                                title = item.cleanTitle,
+                                subtitle = if (entry.season != null) "S${entry.season}:E${entry.episode}" else "Resume",
+                                artworkUrl = item.backdropUrl ?: item.posterUrl,
+                                positionMs = pos,
+                                durationMs = dur,
+                                completed = entry.progressPercent >= 94.0,
+                            ),
+                        )
+                        matchedProgress++
+                    }
+                }
+                pulled.watchedMovieTitles.forEach { title ->
+                    db.getVodItems(kind = MediaKind.MOVIE, searchQuery = title, limit = 2).firstOrNull {
+                        it.cleanTitle.lowercase() == title
+                    }?.let { item ->
+                        val dur = (item.durationMinutes ?: 100) * 60_000L
+                        db.upsertProgress(
+                            WatchProgress(
+                                mediaKey = item.mergeKey,
+                                itemId = item.id,
+                                kind = MediaKind.MOVIE,
+                                title = item.cleanTitle,
+                                subtitle = "Watched",
+                                artworkUrl = item.backdropUrl ?: item.posterUrl,
+                                positionMs = dur,
+                                durationMs = dur,
+                                completed = true,
+                            ),
+                        )
+                    }
+                }
+                reloadLocked("Trakt synced ($matchedWatchlist saved, $matchedProgress resume)")
             }
-            settingsStore.update {
-                it.copy(
-                    lastSyncMessage = "Trakt synced ($matched watchlist matches)",
-                    lastSyncedAt = System.currentTimeMillis(),
-                )
-            }
-            "Synced with Trakt ($matched watchlist matches)"
+            val msg = "Trakt synced ($matchedWatchlist watchlist, $matchedProgress playback)"
+            settingsStore.update { it.copy(lastSyncMessage = msg, lastSyncedAt = System.currentTimeMillis()) }
+            CineoLogger.log("Trakt", msg)
+            msg
         }
     }
 
@@ -516,6 +803,8 @@ class CineoRepository private constructor(context: Context) {
         val currentSettings = settings.first()
         val activePlaylistId = currentSettings.activePlaylistId
         val langPref = currentSettings.languagePreference
+        val hideAdult = currentSettings.hideAdultCategories || currentSettings.profiles.firstOrNull { it.id == currentSettings.activeProfileId }?.isKids == true
+        val hiddenCats = currentSettings.hiddenCategoryNames
         val playlists = db.getPlaylists()
         val categories = db.getCategories(activePlaylistId)
         val totalMovies = db.countItems(activePlaylistId, MediaKind.MOVIE)
@@ -524,10 +813,10 @@ class CineoRepository private constructor(context: Context) {
         val progressList = db.getProgressList()
         val progressByItem = progressList.groupBy { it.itemId }.mapValues { it.value.maxByOrNull { p -> p.updatedAt } }
 
-        val recentMovies = db.getVodItems(activePlaylistId, MediaKind.MOVIE, languagePreference = langPref, orderBy = "added_at DESC", limit = 160)
-        val topMoviesRaw = db.getVodItems(activePlaylistId, MediaKind.MOVIE, languagePreference = langPref, orderBy = "COALESCE(rating, 0) DESC, added_at DESC", limit = 160)
-        val recentSeries = db.getVodItems(activePlaylistId, MediaKind.SERIES, languagePreference = langPref, orderBy = "added_at DESC", limit = 160)
-        val topSeries = db.getVodItems(activePlaylistId, MediaKind.SERIES, languagePreference = langPref, orderBy = "COALESCE(rating, 0) DESC, added_at DESC", limit = 160)
+        val recentMovies = db.getVodItems(activePlaylistId, MediaKind.MOVIE, languagePreference = langPref, orderBy = "added_at DESC", limit = 160, hiddenCategories = hiddenCats, hideAdult = hideAdult)
+        val topMoviesRaw = db.getVodItems(activePlaylistId, MediaKind.MOVIE, languagePreference = langPref, orderBy = "COALESCE(rating, 0) DESC, added_at DESC", limit = 160, hiddenCategories = hiddenCats, hideAdult = hideAdult)
+        val recentSeries = db.getVodItems(activePlaylistId, MediaKind.SERIES, languagePreference = langPref, orderBy = "added_at DESC", limit = 160, hiddenCategories = hiddenCats, hideAdult = hideAdult)
+        val topSeries = db.getVodItems(activePlaylistId, MediaKind.SERIES, languagePreference = langPref, orderBy = "COALESCE(rating, 0) DESC, added_at DESC", limit = 160, hiddenCategories = hiddenCats, hideAdult = hideAdult)
         val resumeItems = db.getVodItemsByIds(progressList.map { it.itemId }.distinct())
         val savedItems = db.getVodItemsByMergeKeys(watchlistKeys)
 

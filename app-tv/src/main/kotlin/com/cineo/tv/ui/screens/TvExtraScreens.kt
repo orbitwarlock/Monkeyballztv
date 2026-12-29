@@ -56,12 +56,15 @@ import coil.Coil
 import com.cineo.core.data.ApkVerificationResult
 import com.cineo.core.data.AppUpdateInfo
 import com.cineo.core.data.AppUpdater
+import com.cineo.core.data.CineoLogger
 import com.cineo.core.data.CineoRepository
 import com.cineo.core.data.CineoSnapshot
+import com.cineo.core.data.LanSyncManager
 import com.cineo.core.model.AppSettings
 import com.cineo.core.model.CineoThemeId
 import com.cineo.core.model.LanguagePreference
 import com.cineo.core.model.MediaKind
+import com.cineo.core.model.StreamingService
 import com.cineo.core.model.VodItem
 import com.cineo.tv.qr.QrCodeBitmap
 import com.cineo.tv.qr.QrPlaylistServer
@@ -72,6 +75,67 @@ import com.cineo.tv.ui.theme.tvPaletteFor
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
+
+@Composable
+fun TvServiceBrowseScreen(
+    service: StreamingService,
+    repository: CineoRepository,
+    hasTmdbKey: Boolean,
+    liteMode: Boolean = false,
+    onBack: () -> Unit,
+    onOpenDetail: (VodItem) -> Unit,
+) {
+    val palette = LocalTvPalette.current
+    val brandColor = Color(service.brandHex)
+    var items by remember(service) { mutableStateOf<List<VodItem>>(emptyList()) }
+    var loading by remember(service) { mutableStateOf(true) }
+
+    LaunchedEffect(service) {
+        loading = true
+        items = repository.queryByStreamingService(service, limit = 100, useTmdbIfAvailable = hasTmdbKey)
+        loading = false
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.background)
+            .padding(horizontal = 36.dp, vertical = 24.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            TvFocusButton("Back", onClick = onBack)
+            Surface(color = brandColor.copy(alpha = 0.28f), shape = RoundedCornerShape(10.dp), border = BorderStroke(1.dp, brandColor)) {
+                Text(service.displayName, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Black, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+            }
+            Text("${items.size} titles", color = palette.textSecondary, fontSize = 14.sp)
+        }
+        Spacer(Modifier.height(10.dp))
+        Text(
+            text = if (hasTmdbKey) "Matched via Xtream categories + TMDB Watch Providers" else "Matched via Xtream categories (add a free TMDB key via QR setup for full discovery)",
+            color = palette.textSecondary,
+            fontSize = 12.sp,
+        )
+        Spacer(Modifier.height(16.dp))
+        when {
+            loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = brandColor)
+            }
+            items.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text("No ${service.displayName} titles found yet in your playlist.", color = palette.textSecondary, fontSize = 15.sp)
+            }
+            else -> LazyVerticalGrid(
+                columns = GridCells.Adaptive(minSize = 148.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                contentPadding = PaddingValues(bottom = 48.dp),
+            ) {
+                items(items, key = { it.id }, contentType = { "poster" }) { item ->
+                    TvPosterCard(item = item, liteMode = liteMode, onClick = { onOpenDetail(item) })
+                }
+            }
+        }
+    }
+}
 
 @Composable
 fun TvBrowseGridScreen(
@@ -177,6 +241,13 @@ fun TvSettingsScreen(
     var serverUrl by remember { mutableStateOf("") }
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
+    var lanHostUrl by remember { mutableStateOf<String?>(null) }
+    var showDiag by remember { mutableStateOf(false) }
+    var diagSummary by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    val lanSync = remember(context) { LanSyncManager(context.applicationContext) }
+    DisposableEffect(lanSync) {
+        onDispose { lanSync.stopServer() }
+    }
 
     fun installVerifiedTvApk(apk: File, update: AppUpdateInfo) {
         when (val verify = AppUpdater.verifyDownloadedApk(context, apk)) {
@@ -358,6 +429,26 @@ fun TvSettingsScreen(
                             feedback = "TV image cache cleared"
                         }
                     }
+                    TvFocusButton(if (lanHostUrl != null) "Stop Phone Sync" else "Host Phone Sync") {
+                        if (lanHostUrl != null) {
+                            lanSync.stopServer()
+                            lanHostUrl = null
+                            feedback = "LAN Phone sync stopped"
+                        } else {
+                            lanHostUrl = lanSync.startServer(
+                                deviceName = "AndroidTV",
+                                onExportBundle = { kotlinx.coroutines.runBlocking { repository.exportSyncBundle() } },
+                                onImportBundle = { raw -> kotlinx.coroutines.runBlocking { repository.importSyncBundle(raw).getOrElse { it.message ?: "Import failed" } } },
+                            )
+                            feedback = lanHostUrl?.let { "Hosting Phone Sync on $it" } ?: "Connect TV to Wi-Fi first"
+                        }
+                    }
+                    TvFocusButton("Diagnostics") {
+                        scope.launch {
+                            diagSummary = repository.getDiagnosticsSummary()
+                            showDiag = true
+                        }
+                    }
                 }
             }
         }
@@ -527,6 +618,38 @@ fun TvSettingsScreen(
         }
     }
 
+    if (showDiag) {
+        AlertDialog(
+            onDismissRequest = { showDiag = false },
+            containerColor = palette.surface,
+            title = { Text("TV Diagnostics", color = palette.textPrimary, fontWeight = FontWeight.Black) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    diagSummary.forEach { (k, v) ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(k, color = palette.textSecondary, fontSize = 13.sp)
+                            Text(v, color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text("Recent Events: ${CineoLogger.entries().size}", color = palette.accent, fontSize = 12.sp)
+                }
+            },
+            confirmButton = {
+                TvFocusButton("Rebuild Index", isPrimary = true) {
+                    scope.launch {
+                        repository.rebuildSearchIndex()
+                        showDiag = false
+                        feedback = "FTS4 search index rebuilt"
+                    }
+                }
+            },
+            dismissButton = {
+                TvFocusButton("Close") { showDiag = false }
+            },
+        )
+    }
+
     if (showQrModal) {
         QrPlaylistSetupDialog(
             onDismiss = { showQrModal = false },
@@ -538,6 +661,15 @@ fun TvSettingsScreen(
                 password = creds.password
                 feedback = "Received ${creds.name} from phone — syncing VOD..."
                 scope.launch {
+                    if (creds.tmdbApiKey.isNotBlank() || creds.openSubtitlesApiKey.isNotBlank() || creds.languagePref.isNotBlank()) {
+                        repository.updateSettings { cur ->
+                            cur.copy(
+                                tmdbApiKey = creds.tmdbApiKey.ifBlank { cur.tmdbApiKey },
+                                openSubtitlesApiKey = creds.openSubtitlesApiKey.ifBlank { cur.openSubtitlesApiKey },
+                                languagePreference = LanguagePreference.entries.firstOrNull { it.name == creds.languagePref } ?: cur.languagePreference,
+                            )
+                        }
+                    }
                     val res = repository.addOrSyncPlaylist(creds.name, creds.serverUrl, creds.username, creds.password)
                     feedback = res.fold(
                         onSuccess = { "Synced ${it.movieCount} movies & ${it.seriesCount} series from ${it.name}" },

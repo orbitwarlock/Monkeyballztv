@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -62,6 +63,7 @@ import androidx.compose.ui.unit.sp
 import com.cineo.core.data.CineoSnapshot
 import com.cineo.core.model.AppSettings
 import com.cineo.core.model.MediaKind
+import com.cineo.core.model.StreamingService
 import com.cineo.core.model.VodItem
 import com.cineo.core.model.WatchProgress
 import com.cineo.mobile.ui.components.CinematicArtwork
@@ -79,6 +81,8 @@ fun MobileHomeScreen(
     onPlayItem: (VodItem) -> Unit,
     onToggleWatchlist: (VodItem) -> Unit,
     onResumeProgress: (WatchProgress) -> Unit,
+    onRemoveProgress: (String) -> Unit,
+    onSelectService: (StreamingService) -> Unit,
     onNavigateTab: (String) -> Unit,
     onOpenSettings: () -> Unit,
 ) {
@@ -209,6 +213,47 @@ fun MobileHomeScreen(
             }
         }
 
+        // Browse by Streaming Service (Netflix, Prime, Max, Disney+, Apple TV+, Hulu, Paramount+, Peacock)
+        item(contentType = "services") {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                SectionHeader("Browse by Service")
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    items(StreamingService.entries, key = { it.name }, contentType = { "service_pill" }) { svc ->
+                        val brandColor = Color(svc.brandHex)
+                        Surface(
+                            color = brandColor.copy(alpha = 0.22f),
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, brandColor.copy(alpha = 0.7f)),
+                            modifier = Modifier.clickable { onSelectService(svc) },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .clip(CircleShape)
+                                        .background(brandColor),
+                                )
+                                Text(
+                                    text = svc.shortLabel,
+                                    color = palette.textPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Black,
+                                    letterSpacing = 0.3.sp,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Continue Watching
         if (snapshot.continueWatching.isNotEmpty()) {
             item(contentType = "row") {
@@ -225,6 +270,7 @@ fun MobileHomeScreen(
                                 accentHex = matched?.accentHex ?: 0xFF1E3A8A,
                                 secondaryHex = matched?.secondaryAccentHex ?: 0xFF0F172A,
                                 onClick = { onResumeProgress(progress) },
+                                onRemove = { onRemoveProgress(progress.mediaKey) },
                             )
                         }
                     }
@@ -482,6 +528,7 @@ private fun ContinueWatchingCard(
     accentHex: Long,
     secondaryHex: Long,
     onClick: () -> Unit,
+    onRemove: () -> Unit,
 ) {
     val palette = LocalCineoPalette.current
     val shape = RoundedCornerShape(14.dp)
@@ -499,6 +546,8 @@ private fun ContinueWatchingCard(
                 accentHex = accentHex,
                 secondaryAccentHex = secondaryHex,
                 showTypographyFallback = false,
+                decodeWidthDp = 210.dp,
+                decodeHeightDp = 118.dp,
                 modifier = Modifier.fillMaxSize(),
             )
             Box(
@@ -506,6 +555,18 @@ private fun ContinueWatchingCard(
                     .fillMaxSize()
                     .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xCC000000)))),
             )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp)
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xBB000000))
+                    .clickable(onClick = onRemove),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.Close, "Remove from Continue Watching", tint = Color.White, modifier = Modifier.size(14.dp))
+            }
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomStart)

@@ -16,6 +16,9 @@ data class ReceivedPlaylistCredentials(
     val serverUrl: String,
     val username: String,
     val password: String,
+    val tmdbApiKey: String = "",
+    val openSubtitlesApiKey: String = "",
+    val languagePref: String = "",
 )
 
 /**
@@ -96,13 +99,16 @@ class QrPlaylistServer(
                     val server = form["server"].orEmpty().trim()
                     val user = form["username"].orEmpty().trim()
                     val pass = form["password"].orEmpty().trim()
+                    val tmdb = form["tmdb"].orEmpty().trim()
+                    val opensub = form["opensub"].orEmpty().trim()
+                    val lang = form["lang"].orEmpty().trim()
 
                     if (server.isBlank() || user.isBlank() || pass.isBlank()) {
                         sendHtml(s, 400, "Missing Fields", "<p>Please fill in Server URL, Username, and Password.</p><p><a href=\"/?t=$token\">Go back</a></p>")
                         return
                     }
 
-                    onCredentialsReceived(ReceivedPlaylistCredentials(name, server, user, pass))
+                    onCredentialsReceived(ReceivedPlaylistCredentials(name, server, user, pass, tmdb, opensub, lang))
                     sendHtml(
                         s,
                         200,
@@ -188,6 +194,19 @@ class QrPlaylistServer(
           <input id="username" name="username" required autocapitalize="none" autocorrect="off"/>
           <label for="password">Password</label>
           <input id="password" name="password" type="password" required/>
+          <label for="lang">Language Priority (optional)</label>
+          <select id="lang" name="lang" style="width:100%;background:#0B0F1A;border:1px solid #334155;color:#fff;padding:12px;border-radius:10px;font-size:15px">
+            <option value="">Keep current</option>
+            <option value="EN_THEN_ES">English → Spanish</option>
+            <option value="ES_THEN_EN">Spanish → English</option>
+            <option value="EN_ONLY">English Only</option>
+            <option value="ES_ONLY">Spanish Only</option>
+            <option value="ALL">All Languages</option>
+          </select>
+          <label for="tmdb">TMDB API Key (optional — enables Netflix/Prime/Max discovery)</label>
+          <input id="tmdb" name="tmdb" placeholder="Optional free key"/>
+          <label for="opensub">OpenSubtitles API Key (optional — SRT subtitles)</label>
+          <input id="opensub" name="opensub" placeholder="Optional free key"/>
           <button type="submit">Send to Monkeyballz TV</button>
         </form>
     """.trimIndent()

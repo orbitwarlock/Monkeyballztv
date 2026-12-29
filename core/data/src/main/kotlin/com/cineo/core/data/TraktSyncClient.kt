@@ -30,6 +30,20 @@ data class TraktTokenResult(
     val username: String,
 )
 
+data class TraktPlaybackEntry(
+    val title: String,
+    val kind: MediaKind,
+    val progressPercent: Double,
+    val season: Int? = null,
+    val episode: Int? = null,
+)
+
+data class TraktPullResult(
+    val watchlistTitles: Set<String>,
+    val playbackEntries: List<TraktPlaybackEntry>,
+    val watchedMovieTitles: Set<String>,
+)
+
 /**
  * Optional Trakt.tv cross-device sync client (Device-Code OAuth ideal for Android TV & Mobile).
  * Syncs Watchlist & Playback Progress between phone and TV when the user enters their free Trakt Client ID/Secret.
@@ -145,6 +159,75 @@ class TraktSyncClient(
                     ?: (obj["show"] as? JsonObject)?.get("title")?.asStringOrNull()
             }
         }
+    }
+
+    suspend fun pullFullSync(
+        clientId: String,
+        accessToken: String,
+    ): TraktPullResult = withContext(Dispatchers.IO) {
+        val watchlist = fetchWatchlistTitles(clientId, accessToken).map { it.lowercase() }.toSet()
+        val playback = runCatching {
+            val req = Request.Builder()
+                .url("https://api.trakt.tv/sync/playback")
+                .header("Content-Type", "application/json")
+                .header("trakt-api-version", "2")
+                .header("trakt-api-key", clientId)
+                .header("Authorization", "Bearer $accessToken")
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) emptyList()
+                else {
+                    val arr = json.parseToJsonElement(resp.body?.string().orEmpty()) as? JsonArray ?: JsonArray(emptyList())
+                    arr.mapNotNull { el ->
+                        val obj = el as? JsonObject ?: return@mapNotNull null
+                        val pct = obj["progress"]?.asDoubleOrNull() ?: return@mapNotNull null
+                        val movie = obj["movie"] as? JsonObject
+                        val show = obj["show"] as? JsonObject
+                        val ep = obj["episode"] as? JsonObject
+                        when {
+                            movie != null -> TraktPlaybackEntry(
+                                title = movie["title"]?.asStringOrNull() ?: return@mapNotNull null,
+                                kind = MediaKind.MOVIE,
+                                progressPercent = pct,
+                            )
+                            show != null -> TraktPlaybackEntry(
+                                title = show["title"]?.asStringOrNull() ?: return@mapNotNull null,
+                                kind = MediaKind.SERIES,
+                                progressPercent = pct,
+                                season = ep?.get("season")?.asIntOrNull(),
+                                episode = ep?.get("number")?.asIntOrNull(),
+                            )
+                            else -> null
+                        }
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+
+        val watchedMovies = runCatching {
+            val req = Request.Builder()
+                .url("https://api.trakt.tv/sync/watched/movies")
+                .header("Content-Type", "application/json")
+                .header("trakt-api-version", "2")
+                .header("trakt-api-key", clientId)
+                .header("Authorization", "Bearer $accessToken")
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) emptySet()
+                else {
+                    val arr = json.parseToJsonElement(resp.body?.string().orEmpty()) as? JsonArray ?: JsonArray(emptyList())
+                    arr.mapNotNull { el ->
+                        ((el as? JsonObject)?.get("movie") as? JsonObject)?.get("title")?.asStringOrNull()?.lowercase()
+                    }.toSet()
+                }
+            }
+        }.getOrDefault(emptySet())
+
+        TraktPullResult(
+            watchlistTitles = watchlist,
+            playbackEntries = playback,
+            watchedMovieTitles = watchedMovies,
+        )
     }
 
     suspend fun pushWatchlistTitle(

@@ -52,6 +52,7 @@ import com.cineo.core.data.CineoRepository
 import com.cineo.core.model.AppSettings
 import com.cineo.core.model.MediaKind
 import com.cineo.core.model.PlaybackRequest
+import com.cineo.core.model.StreamingService
 import com.cineo.core.model.VodEpisode
 import com.cineo.core.model.VodItem
 import com.cineo.core.player.CineoPlayerScreen
@@ -60,6 +61,7 @@ import com.cineo.tv.ui.screens.TvBrowseGridScreen
 import com.cineo.tv.ui.screens.TvDetailScreen
 import com.cineo.tv.ui.screens.TvHomeScreen
 import com.cineo.tv.ui.screens.TvSearchScreen
+import com.cineo.tv.ui.screens.TvServiceBrowseScreen
 import com.cineo.tv.ui.screens.TvSettingsScreen
 import com.cineo.tv.ui.theme.CineoTvTheme
 import com.cineo.tv.ui.theme.LocalTvPalette
@@ -98,6 +100,7 @@ class TvMainActivity : ComponentActivity() {
             CineoTvTheme(themeId = settings.themeId) {
                 val palette = LocalTvPalette.current
                 var activeNav by remember { mutableStateOf("home") }
+                var selectedService by remember { mutableStateOf<StreamingService?>(null) }
                 var detailItemId by remember { mutableStateOf<String?>(null) }
                 var detailItem by remember { mutableStateOf<VodItem?>(null) }
                 var detailEpisodes by remember { mutableStateOf<List<VodEpisode>>(emptyList()) }
@@ -116,7 +119,7 @@ class TvMainActivity : ComponentActivity() {
                 }
 
                 // Proper Android TV remote Back button handling
-                val canGoBack = playbackRequest != null || detailItemId != null || activeNav != "home"
+                val canGoBack = playbackRequest != null || detailItemId != null || selectedService != null || activeNav != "home"
                 BackHandler(enabled = canGoBack) {
                     when {
                         playbackRequest != null -> playbackRequest = null
@@ -125,6 +128,7 @@ class TvMainActivity : ComponentActivity() {
                             detailItem = null
                             detailEpisodes = emptyList()
                         }
+                        selectedService != null -> selectedService = null
                         activeNav != "home" -> activeNav = "home"
                     }
                 }
@@ -137,6 +141,7 @@ class TvMainActivity : ComponentActivity() {
                             accentColor = palette.accent,
                             isTv = true,
                             onProgressUpdate = { p -> scope.launch { repository.saveProgress(p) } },
+                            onResizeModeChanged = { mode -> scope.launch { repository.updateSettings { it.copy(aspectRatioMode = mode) } } },
                             onNextEpisode = req.nextEpisode?.let { next ->
                                 {
                                     playbackRequest = PlaybackRequest(
@@ -149,6 +154,11 @@ class TvMainActivity : ComponentActivity() {
                                         mediaKey = "${req.itemId}:S${next.seasonNumber}:E${next.episodeNumber}",
                                         kind = MediaKind.SERIES,
                                         artworkUrl = next.stillUrl ?: req.artworkUrl,
+                                        year = req.year,
+                                        openSubtitlesApiKey = settings.openSubtitlesApiKey,
+                                        initialResizeMode = settings.aspectRatioMode,
+                                        autoPlayNext = settings.autoPlayNextEpisode,
+                                        preferredSubtitleLang = settings.preferredSubtitleLang,
                                     )
                                 }
                             },
@@ -196,6 +206,23 @@ class TvMainActivity : ComponentActivity() {
                                     detailItem = detailItem?.copy(isInWatchlist = !item.isInWatchlist)
                                 }
                             },
+                            onMarkWatched = { item, watched ->
+                                scope.launch {
+                                    repository.markWatched(item, watched)
+                                    detailItem = detailItem?.copy(progress = if (watched) com.cineo.core.model.WatchProgress(item.mergeKey, item.id, kind = item.kind, title = item.cleanTitle, positionMs = 1L, durationMs = 1L, completed = true) else null)
+                                }
+                            },
+                        )
+                    }
+
+                    selectedService != null -> {
+                        TvServiceBrowseScreen(
+                            service = selectedService!!,
+                            repository = repository,
+                            hasTmdbKey = settings.tmdbApiKey.isNotBlank(),
+                            liteMode = settings.liteMode,
+                            onBack = { selectedService = null },
+                            onOpenDetail = { item -> detailItem = item; detailItemId = item.id },
                         )
                     }
 
@@ -242,6 +269,8 @@ class TvMainActivity : ComponentActivity() {
                                                 detailItemId = matched.id
                                             }
                                         },
+                                        onRemoveProgress = { key -> scope.launch { repository.removeContinueWatching(key) } },
+                                        onSelectService = { svc -> selectedService = svc },
                                     )
                                     "movies" -> TvBrowseGridScreen(
                                         title = "Movies",

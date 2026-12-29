@@ -3,6 +3,7 @@ package com.cineo.core.metadata
 import com.cineo.core.model.AppSettings
 import com.cineo.core.model.MediaKind
 import com.cineo.core.model.MetadataEnrichment
+import com.cineo.core.model.StreamingService
 import com.cineo.core.model.VodItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -253,6 +254,60 @@ class FreeMetadataEnricher(
             durationMinutes = runtimeMin,
             trailerUrl = trailer,
         )
+    }
+
+    /**
+     * Fetches popular titles currently streaming on a given service (Netflix, Prime, Max, Disney+, etc.)
+     * via TMDB Discover API (requires user's free TMDB API key).
+     */
+    suspend fun fetchTmdbWatchProviderTitles(
+        service: StreamingService,
+        apiKey: String,
+        region: String = "US",
+        pages: Int = 2,
+    ): Set<String> = withContext(Dispatchers.IO) {
+        val key = apiKey.trim()
+        if (key.isBlank()) return@withContext emptySet()
+        val titles = linkedSetOf<String>()
+        for (type in listOf("movie", "tv")) {
+            for (page in 1..pages) {
+                val url = "https://api.themoviedb.org/3/discover/$type".toHttpUrlOrNull()
+                    ?.newBuilder()
+                    ?.addQueryParameter("api_key", key)
+                    ?.addQueryParameter("watch_region", region)
+                    ?.addQueryParameter("with_watch_providers", service.tmdbProviderId.toString())
+                    ?.addQueryParameter("sort_by", "popularity.desc")
+                    ?.addQueryParameter("page", page.toString())
+                    ?.build()?.toString() ?: continue
+                val body = getStringOrNull(url) ?: continue
+                val results = runCatching { json.parseToJsonElement(body).jsonObject["results"]?.jsonArrayOrNull() }.getOrNull() ?: continue
+                results.forEach { el ->
+                    val obj = el.jsonObjectOrNull() ?: return@forEach
+                    val name = obj["title"]?.asStringOrNull() ?: obj["name"]?.asStringOrNull()
+                    if (!name.isNullOrBlank()) titles.add(name.trim().lowercase())
+                }
+            }
+        }
+        titles
+    }
+
+    /**
+     * Fetches TMDB Trending titles (movies + TV) to cross-match against local Xtream catalog.
+     */
+    suspend fun fetchTmdbTrendingTitles(apiKey: String): Set<String> = withContext(Dispatchers.IO) {
+        val key = apiKey.trim()
+        if (key.isBlank()) return@withContext emptySet()
+        val url = "https://api.themoviedb.org/3/trending/all/week".toHttpUrlOrNull()
+            ?.newBuilder()
+            ?.addQueryParameter("api_key", key)
+            ?.build()?.toString() ?: return@withContext emptySet()
+        val body = getStringOrNull(url) ?: return@withContext emptySet()
+        val results = runCatching { json.parseToJsonElement(body).jsonObject["results"]?.jsonArrayOrNull() }.getOrNull()
+            ?: return@withContext emptySet()
+        results.mapNotNull { el ->
+            val obj = el.jsonObjectOrNull() ?: return@mapNotNull null
+            (obj["title"]?.asStringOrNull() ?: obj["name"]?.asStringOrNull())?.trim()?.lowercase()
+        }.toSet()
     }
 
     /**

@@ -62,9 +62,12 @@ import coil.Coil
 import com.cineo.core.data.ApkVerificationResult
 import com.cineo.core.data.AppUpdateInfo
 import com.cineo.core.data.AppUpdater
-import java.io.File
+import com.cineo.core.data.CineoLogger
 import com.cineo.core.data.CineoRepository
 import com.cineo.core.data.CineoSnapshot
+import com.cineo.core.data.DiscoveredLanDevice
+import com.cineo.core.data.LanSyncManager
+import java.io.File
 import com.cineo.core.model.AppSettings
 import com.cineo.core.model.CineoThemeId
 import com.cineo.core.model.LanguagePreference
@@ -151,8 +154,23 @@ fun MobileSettingsScreen(
 
     var tmdbKey by remember(settings.tmdbApiKey) { mutableStateOf(settings.tmdbApiKey) }
     var omdbKey by remember(settings.omdbApiKey) { mutableStateOf(settings.omdbApiKey) }
+    var openSubKey by remember(settings.openSubtitlesApiKey) { mutableStateOf(settings.openSubtitlesApiKey) }
     var traktId by remember(settings.traktClientId) { mutableStateOf(settings.traktClientId) }
     var traktSecret by remember(settings.traktClientSecret) { mutableStateOf(settings.traktClientSecret) }
+    var pinDraft by remember(settings.pinCode) { mutableStateOf(settings.pinCode) }
+    var newProfileName by remember { mutableStateOf("") }
+    var showCategoriesDialog by remember { mutableStateOf(false) }
+    var showDiagnosticsDialog by remember { mutableStateOf(false) }
+    var diagSummary by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var lanHostUrl by remember { mutableStateOf<String?>(null) }
+    var discoveredPeers by remember { mutableStateOf<List<DiscoveredLanDevice>>(emptyList()) }
+    val lanSync = remember(context) { LanSyncManager(context.applicationContext) }
+    DisposableEffect(lanSync) {
+        onDispose {
+            lanSync.stopDiscovery()
+            lanSync.stopServer()
+        }
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -351,30 +369,180 @@ fun MobileSettingsScreen(
             }
         }
 
-        // Performance / Lite Mode
+        // Performance / Lite Mode & Playback
         item {
-            SettingsCard("Performance & Storage", Icons.Rounded.AutoAwesome) {
+            SettingsCard("Performance, Playback & Diagnostics", Icons.Rounded.AutoAwesome) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ToggleRow(
+                        title = "Auto-Play Next Episode",
+                        subtitle = "Shows a cancelable 10s countdown near the end of an episode",
+                        checked = settings.autoPlayNextEpisode,
+                        onCheckedChange = { checked -> scope.launch { repository.updateSettings { it.copy(autoPlayNextEpisode = checked) } } },
+                    )
                     ToggleRow(
                         title = "Lite / Low-RAM Mode",
                         subtitle = "Disables hero carousel & extra layers for faster scrolling on older devices",
                         checked = settings.liteMode,
                         onCheckedChange = { checked -> scope.launch { repository.setLiteMode(checked) } },
                     )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                scope.launch {
+                                    val loader = Coil.imageLoader(context)
+                                    loader.memoryCache?.clear()
+                                    @Suppress("OPT_IN_USAGE")
+                                    loader.diskCache?.clear()
+                                    feedback = "Image cache cleared"
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.surfaceElevated),
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Clear Cache", color = palette.textPrimary, fontSize = 12.sp) }
+                        Button(
+                            onClick = {
+                                scope.launch {
+                                    diagSummary = repository.getDiagnosticsSummary()
+                                    showDiagnosticsDialog = true
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.surfaceElevated),
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Diagnostics", color = palette.textPrimary, fontSize = 12.sp) }
+                    }
                     Button(
-                        onClick = {
-                            scope.launch {
-                                val loader = Coil.imageLoader(context)
-                                loader.memoryCache?.clear()
-                                @Suppress("OPT_IN_USAGE")
-                                loader.diskCache?.clear()
-                                feedback = "Image cache cleared"
-                            }
-                        },
+                        onClick = { showCategoriesDialog = true },
                         colors = ButtonDefaults.buttonColors(containerColor = palette.surfaceElevated),
                         modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("Clear Image Cache", color = palette.textPrimary)
+                    ) { Text("Hide / Filter Categories (${settings.hiddenCategoryNames.size} hidden)", color = palette.textPrimary, fontSize = 12.sp) }
+                }
+            }
+        }
+
+        // Profiles, Kids Mode & PIN Lock
+        item {
+            SettingsCard("Profiles & Kids / PIN Lock", Icons.Rounded.Palette) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        settings.profiles.forEach { prof ->
+                            val active = prof.id == settings.activeProfileId
+                            Surface(
+                                color = if (active) palette.accent else palette.surfaceElevated,
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier.clickable { scope.launch { repository.switchProfile(prof.id) } },
+                            ) {
+                                Text(
+                                    text = if (prof.isKids) "${prof.name} (Kids)" else prof.name,
+                                    color = if (active) Color.White else palette.textPrimary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                )
+                            }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = newProfileName,
+                            onValueChange = { newProfileName = it },
+                            label = { Text("New Profile Name") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Button(onClick = {
+                            scope.launch {
+                                repository.addProfile(newProfileName.ifBlank { "Kids" }, isKids = newProfileName.contains("kid", ignoreCase = true))
+                                newProfileName = ""
+                            }
+                        }) { Text("Add") }
+                    }
+                    ToggleRow(
+                        title = "Hide Adult / 18+ Categories",
+                        subtitle = "Automatically filters XXX/adult/18+ categories on Home, Browse & Search",
+                        checked = settings.hideAdultCategories,
+                        onCheckedChange = { checked -> scope.launch { repository.updateSettings { it.copy(hideAdultCategories = checked) } } },
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = pinDraft,
+                            onValueChange = { if (it.length <= 4) pinDraft = it.filter(Char::isDigit) },
+                            label = { Text("Optional 4-digit PIN") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Button(onClick = {
+                            scope.launch {
+                                repository.updateSettings { it.copy(pinCode = pinDraft) }
+                                feedback = if (pinDraft.isBlank()) "PIN cleared" else "PIN saved"
+                            }
+                        }) { Text("Save PIN") }
+                    }
+                }
+            }
+        }
+
+        // LAN Phone <-> TV Wi-Fi Sync
+        item {
+            SettingsCard("Phone ↔ TV Wi-Fi Sync (No Cloud)", Icons.Rounded.Sync) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = lanHostUrl?.let { "Hosting LAN sync on $it" } ?: "Sync playlists, watch history, watchlist & API keys directly over home Wi-Fi.",
+                        color = palette.textSecondary,
+                        fontSize = 11.sp,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                if (lanHostUrl != null) {
+                                    lanSync.stopServer()
+                                    lanHostUrl = null
+                                } else {
+                                    lanHostUrl = lanSync.startServer(
+                                        deviceName = "Phone",
+                                        onExportBundle = { kotlinx.coroutines.runBlocking { repository.exportSyncBundle() } },
+                                        onImportBundle = { raw -> kotlinx.coroutines.runBlocking { repository.importSyncBundle(raw).getOrElse { it.message ?: "Import failed" } } },
+                                    )
+                                    feedback = lanHostUrl?.let { "Hosting on $it" } ?: "Connect to Wi-Fi first"
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) { Text(if (lanHostUrl != null) "Stop Hosting" else "Host Sync", fontSize = 12.sp) }
+                        Button(
+                            onClick = {
+                                discoveredPeers = emptyList()
+                                lanSync.discoverPeers { peer ->
+                                    if (discoveredPeers.none { it.host == peer.host && it.port == peer.port }) {
+                                        discoveredPeers = discoveredPeers + peer
+                                    }
+                                }
+                                feedback = "Searching home Wi-Fi for Monkeyballz TV..."
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.accentGlow),
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Find TV", fontSize = 12.sp) }
+                    }
+                    discoveredPeers.forEach { peer ->
+                        Surface(color = palette.surfaceElevated, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
+                            Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text("${peer.name} (${peer.host})", color = palette.textPrimary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                                TextButton(onClick = {
+                                    scope.launch {
+                                        val bundle = repository.exportSyncBundle()
+                                        val res = lanSync.pushBundle(peer.baseUrl, bundle)
+                                        feedback = res.getOrElse { it.message ?: "Push failed" }
+                                    }
+                                }) { Text("Push", fontSize = 11.sp) }
+                                TextButton(onClick = {
+                                    scope.launch {
+                                        val res = lanSync.pullBundle(peer.baseUrl)
+                                        feedback = res.fold(
+                                            onSuccess = { json -> repository.importSyncBundle(json).getOrElse { it.message ?: "Import error" } },
+                                            onFailure = { it.message ?: "Pull failed" },
+                                        )
+                                    }
+                                }) { Text("Pull", fontSize = 11.sp) }
+                            }
+                        }
                     }
                 }
             }
@@ -546,12 +714,25 @@ fun MobileSettingsScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    OutlinedTextField(
+                        value = openSubKey,
+                        onValueChange = { openSubKey = it },
+                        label = { Text("OpenSubtitles API Key (Optional SRT)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = {
                                 scope.launch {
-                                    repository.updateSettings { it.copy(tmdbApiKey = tmdbKey.trim(), omdbApiKey = omdbKey.trim()) }
-                                    feedback = "Metadata keys saved"
+                                    repository.updateSettings {
+                                        it.copy(
+                                            tmdbApiKey = tmdbKey.trim(),
+                                            omdbApiKey = omdbKey.trim(),
+                                            openSubtitlesApiKey = openSubKey.trim(),
+                                        )
+                                    }
+                                    feedback = "Metadata & subtitle keys saved"
                                 }
                             },
                             modifier = Modifier.weight(1f),
@@ -632,6 +813,84 @@ fun MobileSettingsScreen(
                 }
             }
         }
+    }
+
+    if (showCategoriesDialog) {
+        val uniqueCats = remember(snapshot.categories) { snapshot.categories.distinctBy { it.cleanName }.sortedBy { it.cleanName } }
+        AlertDialog(
+            onDismissRequest = { showCategoriesDialog = false },
+            containerColor = palette.surface,
+            title = { Text("Hide Categories & Sync Filter", color = palette.textPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                LazyColumn(modifier = Modifier.height(320.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(uniqueCats.size) { idx ->
+                        val cat = uniqueCats[idx]
+                        val hidden = cat.cleanName in settings.hiddenCategoryNames
+                        Surface(
+                            color = if (hidden) Color(0xFFEF4444).copy(alpha = 0.14f) else palette.surfaceElevated,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.fillMaxWidth().clickable {
+                                scope.launch {
+                                    repository.toggleHiddenCategory(cat.cleanName)
+                                    repository.toggleExcludedSyncCategory(cat.id)
+                                }
+                            },
+                        ) {
+                            Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text(cat.cleanName, color = palette.textPrimary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                                Text(if (hidden) "HIDDEN" else "SHOWN", color = if (hidden) Color(0xFFEF4444) else palette.accent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showCategoriesDialog = false }) { Text("Done", color = palette.accent) } },
+        )
+    }
+
+    if (showDiagnosticsDialog) {
+        AlertDialog(
+            onDismissRequest = { showDiagnosticsDialog = false },
+            containerColor = palette.surface,
+            title = { Text("Diagnostics & Logs", color = palette.textPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                LazyColumn(modifier = Modifier.height(320.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    diagSummary.forEach { (k, v) ->
+                        item {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(k, color = palette.textSecondary, fontSize = 12.sp)
+                                Text(v, color = palette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                    item {
+                        Spacer(Modifier.height(8.dp))
+                        Button(
+                            onClick = {
+                                scope.launch {
+                                    repository.rebuildSearchIndex()
+                                    feedback = "FTS4 search index rebuilt"
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("Rebuild Search Index") }
+                        Spacer(Modifier.height(6.dp))
+                        Text("Recent Events", color = palette.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                    val logs = CineoLogger.entries().takeLast(20).reversed()
+                    items(logs.size) { i ->
+                        Text(logs[i], color = palette.textSecondary, fontSize = 10.sp)
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    AppUpdater.copyToClipboard(context, "Monkeyballz Diagnostics", CineoLogger.dumpText())
+                    feedback = "Diagnostic log copied"
+                }) { Text("Copy Log") }
+            },
+            confirmButton = { TextButton(onClick = { showDiagnosticsDialog = false }) { Text("Close", color = palette.accent) } },
+        )
     }
 
     if (showAddPlaylist) {

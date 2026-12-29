@@ -24,10 +24,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.ui.platform.LocalContext
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -69,8 +75,12 @@ fun MobileDetailScreen(
     onPlayMovie: (VodItem, VodSourceOption?) -> Unit,
     onPlayEpisode: (VodItem, VodEpisode) -> Unit,
     onToggleWatchlist: (VodItem) -> Unit,
+    onMarkWatched: ((VodItem, Boolean) -> Unit)? = null,
+    onDownloadMovie: ((VodItem, VodSourceOption?) -> Unit)? = null,
+    downloadLabel: String? = null,
 ) {
     val palette = LocalCineoPalette.current
+    val context = LocalContext.current
     if (item == null) {
         Box(Modifier.fillMaxSize().background(palette.background), contentAlignment = Alignment.Center) {
             CircularProgressIndicator(color = palette.accent)
@@ -269,11 +279,73 @@ fun MobileDetailScreen(
                             Spacer(Modifier.width(6.dp))
                             val srcCount = maxOf(item.sourceCount, item.alternateSources.size, 1)
                             Text(
-                                text = if (srcCount > 1) "$srcCount Qualities / Languages" else "Quality",
+                                text = if (srcCount > 1) "$srcCount Qualities" else "Quality",
                                 color = palette.textPrimary,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    if (onMarkWatched != null) {
+                        val isWatched = item.progress?.completed == true
+                        Surface(
+                            color = palette.surface,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(0.6.dp, palette.border),
+                            modifier = Modifier.weight(1f).clickable { onMarkWatched(item, !isWatched) },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(vertical = 9.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(Icons.Rounded.DoneAll, null, tint = if (isWatched) palette.accent else palette.textPrimary, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text(if (isWatched) "Watched" else "Mark Watched", color = palette.textPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                    if (!item.trailerUrl.isNullOrBlank()) {
+                        Surface(
+                            color = palette.surface,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(0.6.dp, palette.border),
+                            modifier = Modifier.weight(1f).clickable {
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(item.trailerUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                }
+                            },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(vertical = 9.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(Icons.Rounded.Movie, null, tint = palette.textPrimary, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text("Trailer", color = palette.textPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                    if (item.kind == MediaKind.MOVIE && onDownloadMovie != null) {
+                        Surface(
+                            color = palette.surface,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(0.6.dp, palette.border),
+                            modifier = Modifier.weight(1f).clickable { onDownloadMovie(item, selectedSource) },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(vertical = 9.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(Icons.Rounded.Download, null, tint = palette.accent, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text(downloadLabel ?: "Save Offline", color = palette.textPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            }
                         }
                     }
                 }
