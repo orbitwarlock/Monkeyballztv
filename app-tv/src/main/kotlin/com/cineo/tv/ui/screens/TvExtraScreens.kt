@@ -1,5 +1,6 @@
 package com.cineo.tv.ui.screens
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -23,12 +24,16 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -39,6 +44,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -52,6 +58,8 @@ import com.cineo.core.model.CineoThemeId
 import com.cineo.core.model.LanguagePreference
 import com.cineo.core.model.MediaKind
 import com.cineo.core.model.VodItem
+import com.cineo.tv.qr.QrCodeBitmap
+import com.cineo.tv.qr.QrPlaylistServer
 import com.cineo.tv.ui.components.TvFocusButton
 import com.cineo.tv.ui.components.TvPosterCard
 import com.cineo.tv.ui.theme.LocalTvPalette
@@ -74,12 +82,12 @@ fun TvBrowseGridScreen(
         Text(title, color = palette.textPrimary, fontSize = 28.sp, fontWeight = FontWeight.Black)
         Spacer(Modifier.height(18.dp))
         LazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = 156.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
-            horizontalArrangement = Arrangement.spacedBy(18.dp),
+            columns = GridCells.Adaptive(minSize = 148.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
             contentPadding = PaddingValues(bottom = 48.dp),
         ) {
-            items(items, key = { it.id }) { item ->
+            items(items.take(120), key = { it.id }, contentType = { "poster" }) { item ->
                 TvPosterCard(item = item, onClick = { onOpenDetail(item) })
             }
         }
@@ -100,7 +108,7 @@ fun TvSearchScreen(
         filtered = repository.queryCatalog(
             searchQuery = query.takeIf { it.isNotBlank() },
             sortMode = "Top Rated",
-            limit = 160,
+            limit = 80,
         )
     }
     Column(
@@ -125,7 +133,7 @@ fun TvSearchScreen(
             horizontalArrangement = Arrangement.spacedBy(18.dp),
             contentPadding = PaddingValues(bottom = 48.dp),
         ) {
-            items(filtered, key = { it.id }) { item ->
+            items(filtered, key = { it.id }, contentType = { "poster" }) { item ->
                 TvPosterCard(item = item, onClick = { onOpenDetail(item) })
             }
         }
@@ -146,6 +154,7 @@ fun TvSettingsScreen(
     var checkingUpdate by remember { mutableStateOf(false) }
     var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
     var downloadPercent by remember { mutableStateOf<Int?>(null) }
+    var showQrModal by remember { mutableStateOf(false) }
     var playlistName by remember { mutableStateOf("") }
     var serverUrl by remember { mutableStateOf("") }
     var username by remember { mutableStateOf("") }
@@ -379,7 +388,17 @@ fun TvSettingsScreen(
                 modifier = Modifier.fillMaxWidth(0.75f),
             ) {
                 Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Xtream Codes IPTV Login (VOD Only)", color = palette.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Xtream Codes IPTV Login (VOD Only)", color = palette.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                        TvFocusButton("Scan QR with Phone", icon = Icons.Rounded.QrCode2, isPrimary = true) {
+                            showQrModal = true
+                        }
+                    }
+                    Text("Tip: Tap \"Scan QR with Phone\" to enter your login on your phone browser instead of typing with the remote.", color = palette.textSecondary, fontSize = 12.sp)
                     OutlinedTextField(value = playlistName, onValueChange = { playlistName = it }, label = { Text("Playlist Name (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = serverUrl, onValueChange = { serverUrl = it }, label = { Text("Server URL (http://host:port)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = username, onValueChange = { username = it }, label = { Text("Username") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -412,4 +431,93 @@ fun TvSettingsScreen(
             }
         }
     }
+
+    if (showQrModal) {
+        QrPlaylistSetupDialog(
+            onDismiss = { showQrModal = false },
+            onReceived = { creds ->
+                showQrModal = false
+                playlistName = creds.name
+                serverUrl = creds.serverUrl
+                username = creds.username
+                password = creds.password
+                feedback = "Received ${creds.name} from phone — syncing VOD..."
+                scope.launch {
+                    val res = repository.addOrSyncPlaylist(creds.name, creds.serverUrl, creds.username, creds.password)
+                    feedback = res.fold(
+                        onSuccess = { "Synced ${it.movieCount} movies & ${it.seriesCount} series from ${it.name}" },
+                        onFailure = { it.message ?: "Login failed" },
+                    )
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun QrPlaylistSetupDialog(
+    onDismiss: () -> Unit,
+    onReceived: (com.cineo.tv.qr.ReceivedPlaylistCredentials) -> Unit,
+) {
+    val palette = LocalTvPalette.current
+    val scope = rememberCoroutineScope()
+    var setupUrl by remember { mutableStateOf<String?>(null) }
+    var qrBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    val server = remember {
+        QrPlaylistServer { creds ->
+            scope.launch { onReceived(creds) }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        val url = server.start()
+        if (url != null) {
+            setupUrl = url
+            qrBitmap = QrCodeBitmap.generate(url, sizePx = 420)
+        } else {
+            errorMsg = "Could not detect TV Wi-Fi/Ethernet IP address. Connect to your home network and try again."
+        }
+        onDispose { server.stop() }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.surface,
+        title = {
+            Text("Scan QR Code with Your Phone", color = palette.textPrimary, fontWeight = FontWeight.Black, fontSize = 20.sp)
+        },
+        text = {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(20.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val bmp = qrBitmap
+                if (bmp != null) {
+                    Surface(color = Color.White, shape = RoundedCornerShape(14.dp)) {
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = "Playlist setup QR code",
+                            modifier = Modifier.size(200.dp).padding(8.dp),
+                        )
+                    }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    errorMsg?.let { Text(it, color = Color(0xFFEF4444), fontSize = 13.sp) }
+                    Text("1. Make sure your phone is on the same Wi-Fi as this TV.", color = palette.textPrimary, fontSize = 13.sp)
+                    Text("2. Point your phone camera at the QR code.", color = palette.textPrimary, fontSize = 13.sp)
+                    Text("3. Enter your Xtream login and tap Send to TV.", color = palette.textPrimary, fontSize = 13.sp)
+                    setupUrl?.let { url ->
+                        Spacer(Modifier.height(4.dp))
+                        Text("Or open in phone browser:", color = palette.textSecondary, fontSize = 11.sp)
+                        Text(url, color = palette.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TvFocusButton("Close", onClick = onDismiss)
+        },
+    )
 }

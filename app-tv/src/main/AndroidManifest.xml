@@ -14,6 +14,7 @@
 
     <application
         android:allowBackup="true"
+        android:hardwareAccelerated="true"
         android:label="Monkeyballz TV"
         android:icon="@drawable/app_icon"
         android:banner="@drawable/tv_banner"

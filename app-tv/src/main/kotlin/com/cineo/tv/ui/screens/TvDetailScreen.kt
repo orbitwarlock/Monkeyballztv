@@ -92,6 +92,8 @@ fun TvDetailScreen(
             title = item.cleanTitle,
             accentHex = item.accentHex,
             secondaryAccentHex = item.secondaryAccentHex,
+            decodeWidthPx = 800,
+            decodeHeightPx = 450,
             modifier = Modifier.fillMaxSize(),
         )
         Box(
@@ -269,12 +271,10 @@ private fun TvEpisodeCard(
 ) {
     val palette = LocalTvPalette.current
     var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(if (focused) 1.06f else 1f, label = "tvEpScale")
 
     Column(
         modifier = Modifier
-            .width(248.dp)
-            .scale(scale)
+            .width(240.dp)
             .onFocusChanged { focused = it.isFocused }
             .focusable()
             .clickable(onClick = onClick),
@@ -282,12 +282,12 @@ private fun TvEpisodeCard(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(136.dp)
-                .clip(RoundedCornerShape(14.dp))
+                .height(132.dp)
+                .clip(RoundedCornerShape(12.dp))
                 .border(
                     width = if (focused) 3.dp else 1.dp,
-                    color = if (focused) palette.accent else palette.border.copy(alpha = 0.5f),
-                    shape = RoundedCornerShape(14.dp),
+                    color = if (focused) palette.accent else palette.border.copy(alpha = 0.45f),
+                    shape = RoundedCornerShape(12.dp),
                 ),
         ) {
             TvArtwork(
@@ -295,6 +295,8 @@ private fun TvEpisodeCard(
                 title = ep.title,
                 accentHex = series.accentHex,
                 secondaryAccentHex = series.secondaryAccentHex,
+                decodeWidthPx = 360,
+                decodeHeightPx = 200,
                 modifier = Modifier.fillMaxSize(),
             )
             ep.progress?.let { p ->

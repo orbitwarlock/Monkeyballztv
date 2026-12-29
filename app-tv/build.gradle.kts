@@ -74,5 +74,6 @@ dependencies {
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.material.icons.extended)
     implementation(libs.coil.compose)
+    implementation(libs.zxing.core)
     implementation(libs.kotlinx.coroutines.android)
 }

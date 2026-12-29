@@ -67,11 +67,21 @@ fun TvHomeScreen(
     onResumeProgress: (WatchProgress) -> Unit,
 ) {
     val palette = LocalTvPalette.current
+    val itemsById = remember(snapshot.items) { snapshot.items.associateBy { it.id } }
     val hero = remember(snapshot.items) {
-        snapshot.items.sortedByDescending { it.rating ?: 0.0 }.firstOrNull()
+        snapshot.items.maxByOrNull { it.rating ?: 0.0 }
     }
-    val movies = remember(snapshot.items) { snapshot.items.filter { it.kind == MediaKind.MOVIE } }
-    val series = remember(snapshot.items) { snapshot.items.filter { it.kind == MediaKind.SERIES } }
+    val topMovies = remember(snapshot.items) {
+        snapshot.items
+            .filter { it.kind == MediaKind.MOVIE }
+            .sortedByDescending { it.rating ?: 0.0 }
+            .take(10)
+    }
+    val trendingSeries = remember(snapshot.items) {
+        snapshot.items
+            .filter { it.kind == MediaKind.SERIES }
+            .take(16)
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -93,6 +103,8 @@ fun TvHomeScreen(
                         title = hero.cleanTitle,
                         accentHex = hero.accentHex,
                         secondaryAccentHex = hero.secondaryAccentHex,
+                        decodeWidthPx = 800,
+                        decodeHeightPx = 450,
                         modifier = Modifier.fillMaxSize(),
                     )
                     // Left & bottom cinematic gradients for 10-foot contrast
@@ -217,8 +229,8 @@ fun TvHomeScreen(
                         contentPadding = PaddingValues(horizontal = 36.dp),
                         horizontalArrangement = Arrangement.spacedBy(18.dp),
                     ) {
-                        items(snapshot.continueWatching, key = { it.mediaKey }) { progress ->
-                            val matched = snapshot.items.firstOrNull { it.id == progress.itemId }
+                        items(snapshot.continueWatching.take(12), key = { it.mediaKey }, contentType = { "continue" }) { progress ->
+                            val matched = itemsById[progress.itemId]
                             TvContinueCard(
                                 progress = progress,
                                 accentHex = matched?.accentHex ?: 0xFF1E3A8A,
@@ -232,8 +244,8 @@ fun TvHomeScreen(
         }
 
         // Top 10 Movies Today
-        if (movies.isNotEmpty()) {
-            item {
+        if (topMovies.isNotEmpty()) {
+            item(contentType = "row") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
                         "Top 10 Movies Today",
@@ -246,7 +258,7 @@ fun TvHomeScreen(
                         contentPadding = PaddingValues(horizontal = 36.dp),
                         horizontalArrangement = Arrangement.spacedBy(18.dp),
                     ) {
-                        itemsIndexed(movies.sortedByDescending { it.rating ?: 0.0 }.take(10), key = { _, it -> it.id }) { idx, item ->
+                        itemsIndexed(topMovies, key = { _, it -> it.id }, contentType = { _, _ -> "poster" }) { idx, item ->
                             TvPosterCard(item = item, rank = idx + 1, onClick = { onOpenDetail(item) })
                         }
                     }
@@ -255,8 +267,8 @@ fun TvHomeScreen(
         }
 
         // Trending Series
-        if (series.isNotEmpty()) {
-            item {
+        if (trendingSeries.isNotEmpty()) {
+            item(contentType = "row") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
                         "Trending Series",
@@ -269,7 +281,7 @@ fun TvHomeScreen(
                         contentPadding = PaddingValues(horizontal = 36.dp),
                         horizontalArrangement = Arrangement.spacedBy(18.dp),
                     ) {
-                        items(series, key = { it.id }) { item ->
+                        items(trendingSeries, key = { it.id }, contentType = { "poster" }) { item ->
                             TvPosterCard(item = item, onClick = { onOpenDetail(item) })
                         }
                     }
@@ -288,12 +300,10 @@ private fun TvContinueCard(
 ) {
     val palette = LocalTvPalette.current
     var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(if (focused) 1.06f else 1f, label = "tvContScale")
 
     Column(
         modifier = Modifier
-            .width(260.dp)
-            .scale(scale)
+            .width(248.dp)
             .onFocusChanged { focused = it.isFocused }
             .focusable()
             .clickable(onClick = onClick),
@@ -301,12 +311,12 @@ private fun TvContinueCard(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(142.dp)
-                .clip(RoundedCornerShape(14.dp))
+                .height(136.dp)
+                .clip(RoundedCornerShape(12.dp))
                 .border(
                     width = if (focused) 3.dp else 1.dp,
-                    color = if (focused) palette.accent else palette.border.copy(alpha = 0.5f),
-                    shape = RoundedCornerShape(14.dp),
+                    color = if (focused) palette.accent else palette.border.copy(alpha = 0.45f),
+                    shape = RoundedCornerShape(12.dp),
                 ),
         ) {
             TvArtwork(
@@ -314,6 +324,8 @@ private fun TvContinueCard(
                 title = progress.title,
                 accentHex = accentHex,
                 secondaryAccentHex = secondaryHex,
+                decodeWidthPx = 360,
+                decodeHeightPx = 200,
                 modifier = Modifier.fillMaxSize(),
             )
             Box(

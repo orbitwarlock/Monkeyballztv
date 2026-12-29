@@ -1,9 +1,14 @@
 package com.cineo.tv
 
+import android.graphics.Bitmap
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import coil.Coil
+import coil.ImageLoader
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
@@ -63,6 +68,25 @@ import kotlinx.coroutines.launch
 class TvMainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Low-RAM Coil configuration tuned for 2 GB RAM Android TV boxes
+        Coil.setImageLoader(
+            ImageLoader.Builder(applicationContext)
+                .bitmapConfig(Bitmap.Config.RGB_565)
+                .allowRgb565(true)
+                .crossfade(false)
+                .memoryCache {
+                    MemoryCache.Builder(applicationContext)
+                        .maxSizePercent(0.12)
+                        .build()
+                }
+                .diskCache {
+                    DiskCache.Builder()
+                        .directory(cacheDir.resolve("tv_image_cache"))
+                        .maxSizeBytes(80L * 1024L * 1024L)
+                        .build()
+                }
+                .build(),
+        )
         val repository = CineoRepository.getInstance(applicationContext)
         setContent {
             val settings by repository.settings.collectAsState(initial = AppSettings())
