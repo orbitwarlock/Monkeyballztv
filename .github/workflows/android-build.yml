@@ -37,22 +37,22 @@ jobs:
           echo "VERSION_NAME=1.0.${{ github.run_number }}" >> "$GITHUB_ENV"
       - name: Run unit tests
         run: ./gradlew :core:model:testDebugUnitTest :core:xtream:testDebugUnitTest --no-daemon --stacktrace
-      - name: Build versioned Mobile and TV APKs
+      - name: Build minified R8 release APKs (Mobile + TV)
         env:
           SIGNING_KEYSTORE_PASSWORD: ${{ secrets.SIGNING_KEYSTORE_PASSWORD }}
           SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
           SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
         run: |
-          ./gradlew :app-mobile:assembleDebug :app-tv:assembleDebug \
+          ./gradlew :app-mobile:assembleRelease :app-tv:assembleRelease \
             -PappVersionCode="$VERSION_CODE" \
             -PappVersionName="$VERSION_NAME" \
             --no-daemon --stacktrace
           mkdir -p release-apks
-          cp app-mobile/build/outputs/apk/debug/app-mobile-debug.apk "release-apks/monkeyballztv-mobile-v${VERSION_NAME}.apk"
-          cp app-tv/build/outputs/apk/debug/app-tv-debug.apk "release-apks/monkeyballztv-tv-v${VERSION_NAME}.apk"
+          cp app-mobile/build/outputs/apk/release/app-mobile-release.apk "release-apks/monkeyballztv-mobile-v${VERSION_NAME}.apk"
+          cp app-tv/build/outputs/apk/release/app-tv-release.apk "release-apks/monkeyballztv-tv-v${VERSION_NAME}.apk"
       - uses: actions/upload-artifact@v4
         with:
-          name: MonkeyballzTV-debug-apks
+          name: MonkeyballzTV-release-apks
           path: release-apks/*.apk
           if-no-files-found: error
       - name: Publish GitHub Release for in-app auto-updater
@@ -62,7 +62,7 @@ jobs:
           tag_name: v${{ env.VERSION_NAME }}
           name: Monkeyballz TV v${{ env.VERSION_NAME }}
           body: |
-            Automated build from commit `${{ github.sha }}`.
+            Minified R8 release build from commit `${{ github.sha }}`.
             Open **Settings → App Updates** inside Monkeyballz TV (Mobile or Android TV) to update directly in-app.
           files: |
             release-apks/monkeyballztv-mobile-v${{ env.VERSION_NAME }}.apk

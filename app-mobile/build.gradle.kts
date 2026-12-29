@@ -33,8 +33,14 @@ android {
             signingConfigs.findByName("release")?.let { signingConfig = it }
         }
         release {
-            isMinifyEnabled = false
-            signingConfigs.findByName("release")?.let { signingConfig = it }
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+            // Use persistent release keystore when configured; fall back to debug key so APKs stay installable.
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
 
