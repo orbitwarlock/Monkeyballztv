@@ -1,10 +1,17 @@
 package com.cineo.mobile
 
+import android.app.ActivityManager
+import android.content.Context
+import android.graphics.Bitmap
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import coil.Coil
+import coil.ImageLoader
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -65,6 +72,26 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val activityManager = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val isLowRam = activityManager?.isLowRamDevice == true
+        Coil.setImageLoader(
+            ImageLoader.Builder(applicationContext)
+                .bitmapConfig(if (isLowRam) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888)
+                .allowRgb565(true)
+                .crossfade(!isLowRam)
+                .memoryCache {
+                    MemoryCache.Builder(applicationContext)
+                        .maxSizePercent(if (isLowRam) 0.12 else 0.18)
+                        .build()
+                }
+                .diskCache {
+                    DiskCache.Builder()
+                        .directory(cacheDir.resolve("mobile_image_cache"))
+                        .maxSizeBytes(if (isLowRam) 80L * 1024L * 1024L else 120L * 1024L * 1024L)
+                        .build()
+                }
+                .build(),
+        )
         val repository = CineoRepository.getInstance(applicationContext)
         setContent {
             val settings by repository.settings.collectAsState(initial = AppSettings())
@@ -87,7 +114,7 @@ class MainActivity : ComponentActivity() {
                 var launchUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
 
                 LaunchedEffect(Unit) {
-                    launchUpdate = AppUpdater.checkForUpdate(applicationContext, isTv = false).getOrNull()
+                    launchUpdate = AppUpdater.checkForUpdate(applicationContext, isTv = false, forceRefresh = false).getOrNull()
                 }
 
                 LaunchedEffect(detailItemId) {
@@ -152,6 +179,7 @@ class MainActivity : ComponentActivity() {
                                     repository = repository,
                                     snapshot = snapshot,
                                     settings = settings,
+                                    initialUpdate = launchUpdate,
                                     onBack = { showSettings = false },
                                 )
                             }
@@ -231,7 +259,7 @@ class MainActivity : ComponentActivity() {
                                         },
                                         onToggleWatchlist = { item -> scope.launch { repository.toggleWatchlist(item) } },
                                         onResumeProgress = { p ->
-                                            val matched = snapshot.items.firstOrNull { it.id == p.itemId }
+                                            val matched = snapshot.itemsById[p.itemId]
                                             if (matched != null) {
                                                 if (matched.kind == MediaKind.SERIES) {
                                                     detailItem = matched
@@ -290,7 +318,6 @@ class MainActivity : ComponentActivity() {
                                             .navigationBarsPadding()
                                             .padding(bottom = 86.dp)
                                             .clickable {
-                                                launchUpdate = null
                                                 showSettings = true
                                             },
                                     ) {

@@ -54,10 +54,13 @@ jobs:
           mkdir -p release-apks
           cp app-mobile/build/outputs/apk/release/app-mobile-release.apk "release-apks/monkeyballztv-mobile-v${VERSION_NAME}.apk"
           cp app-tv/build/outputs/apk/release/app-tv-release.apk "release-apks/monkeyballztv-tv-v${VERSION_NAME}.apk"
+          (cd release-apks && sha256sum *.apk > SHA256SUMS.txt)
+          cat release-apks/SHA256SUMS.txt
+          keytool -printcert -jarfile "release-apks/monkeyballztv-mobile-v${VERSION_NAME}.apk" | grep -E "Owner:|SHA256:" || "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "release-apks/monkeyballztv-mobile-v${VERSION_NAME}.apk" | grep -E "DN:|SHA-256" || true
       - uses: actions/upload-artifact@v4
         with:
           name: MonkeyballzTV-release-apks
-          path: release-apks/*.apk
+          path: release-apks/*
           if-no-files-found: error
       - name: Publish GitHub Release for in-app auto-updater
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -68,7 +71,9 @@ jobs:
           body: |
             Minified R8 release build from commit `${{ github.sha }}`.
             Open **Settings → App Updates** inside Monkeyballz TV (Mobile or Android TV) to update directly in-app.
+            > First-time note: if your current install was signed with an older ephemeral debug key, uninstall it once before installing this release. Every update after this uses the same persistent signing key.
           files: |
             release-apks/monkeyballztv-mobile-v${{ env.VERSION_NAME }}.apk
             release-apks/monkeyballztv-tv-v${{ env.VERSION_NAME }}.apk
+            release-apks/SHA256SUMS.txt
           make_latest: "true"

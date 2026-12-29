@@ -188,6 +188,8 @@ data class AppSettings(
     val preferHardwareDecoder: Boolean = true,
     val preferredSubtitleLang: String = "en",
     val languagePreference: LanguagePreference = LanguagePreference.EN_THEN_ES,
+    val liteMode: Boolean = false,
+    val languageBackfillDone: Boolean = false,
     val lastSyncMessage: String = "Monkeyballz TV demo catalog ready",
     val lastSyncedAt: Long = 0L,
 )

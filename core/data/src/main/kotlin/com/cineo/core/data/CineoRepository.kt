@@ -33,6 +33,13 @@ data class CineoSnapshot(
     val playlists: List<PlaylistAccount> = emptyList(),
     val categories: List<VodCategory> = emptyList(),
     val items: List<VodItem> = emptyList(),
+    val movies: List<VodItem> = emptyList(),
+    val series: List<VodItem> = emptyList(),
+    val topMovies: List<VodItem> = emptyList(),
+    val featured: List<VodItem> = emptyList(),
+    val recentItems: List<VodItem> = emptyList(),
+    val itemsById: Map<String, VodItem> = emptyMap(),
+    val fourKMovieCount: Int = 0,
     val continueWatching: List<WatchProgress> = emptyList(),
     val watchlistItems: List<VodItem> = emptyList(),
     val totalMovieCount: Int = 0,
@@ -62,10 +69,15 @@ class CineoRepository private constructor(context: Context) {
 
     suspend fun initialize() = withContext(Dispatchers.IO) {
         mutex.withLock {
-            if (db.getPlaylists().isEmpty() && !settings.first().demoCatalogDisabled) {
+            val s = settings.first()
+            if (db.getPlaylists().isEmpty() && !s.demoCatalogDisabled) {
                 seedDemoCatalogLocked()
             }
-            db.backfillLanguageCodesIfNeeded()
+            if (!s.languageBackfillDone) {
+                db.backfillLanguageCodesIfNeeded()
+                db.rebuildFtsIndex()
+                settingsStore.update { it.copy(languageBackfillDone = true) }
+            }
             reloadLocked()
         }
     }
@@ -96,6 +108,10 @@ class CineoRepository private constructor(context: Context) {
     suspend fun setLanguagePreference(pref: LanguagePreference) {
         settingsStore.update { it.copy(languagePreference = pref) }
         withContext(Dispatchers.IO) { mutex.withLock { reloadLocked("Language priority: ${pref.displayName}") } }
+    }
+
+    suspend fun setLiteMode(enabled: Boolean) {
+        settingsStore.update { it.copy(liteMode = enabled) }
     }
 
     suspend fun setActivePlaylist(playlistId: String?) {
@@ -164,6 +180,8 @@ class CineoRepository private constructor(context: Context) {
                     seriesCount = finalSeries,
                 )
                 db.upsertPlaylist(savedAccount)
+                _snapshot.value = _snapshot.value.copy(syncStage = "Building fast search index...")
+                db.rebuildFtsIndex()
                 val warning = listOfNotNull(result.movieWarning, result.seriesWarning).joinToString(" • ")
                 val summary = "Synced $finalMovies movies & $finalSeries series from ${savedAccount.name}"
                 val fullMsg = if (warning.isBlank()) summary else "$summary • $warning"
@@ -220,6 +238,7 @@ class CineoRepository private constructor(context: Context) {
         searchQuery: String? = null,
         sortMode: String = "Top Rated",
         limit: Int = 240,
+        offset: Int = 0,
     ): List<VodItem> = withContext(Dispatchers.IO) {
         val currentSettings = settings.first()
         val langPref = currentSettings.languagePreference
@@ -230,7 +249,6 @@ class CineoRepository private constructor(context: Context) {
             else -> "added_at DESC"
         }
         val watchlistKeys = db.getWatchlistKeys()
-        val enrichments = db.getAllEnrichments()
         val progressByItem = db.getProgressList().groupBy { it.itemId }.mapValues { it.value.maxByOrNull { p -> p.updatedAt } }
         val raw = db.getVodItems(
             playlistId = currentSettings.activePlaylistId,
@@ -240,16 +258,17 @@ class CineoRepository private constructor(context: Context) {
             languagePreference = langPref,
             orderBy = orderBy,
             limit = limit * 2,
+            offset = offset,
         )
-        groupByRelease(raw, langPref)
-            .take(limit)
-            .map { base ->
-                val withEnrich = enrichments[base.mergeKey]?.let { applyEnrichment(base, it) } ?: base
-                withEnrich.copy(
-                    isInWatchlist = withEnrich.mergeKey in watchlistKeys,
-                    progress = progressByItem[withEnrich.id],
-                )
-            }
+        val grouped = groupByRelease(raw, langPref).take(limit)
+        val enrichments = db.getEnrichmentsForMergeKeys(grouped.map { it.mergeKey })
+        grouped.map { base ->
+            val withEnrich = enrichments[base.mergeKey]?.let { applyEnrichment(base, it) } ?: base
+            withEnrich.copy(
+                isInWatchlist = withEnrich.mergeKey in watchlistKeys,
+                progress = progressByItem[withEnrich.id],
+            )
+        }
     }
 
     suspend fun toggleWatchlist(item: VodItem) = withContext(Dispatchers.IO) {
@@ -271,14 +290,39 @@ class CineoRepository private constructor(context: Context) {
         }
     }
 
-    suspend fun saveProgress(progress: WatchProgress) = withContext(Dispatchers.IO) {
-        mutex.withLock {
-            db.upsertProgress(progress)
-            reloadLocked()
+    /**
+     * Lightweight progress write: persists directly to SQLite and patches only in-memory
+     * continue-watching/item progress state instead of triggering a full catalog reloadLocked().
+     */
+    suspend fun saveProgress(progress: WatchProgress, pushRemote: Boolean = false) = withContext(Dispatchers.IO) {
+        db.upsertProgress(progress)
+
+        val current = _snapshot.value
+        val updatedContinue = (listOf(progress) + current.continueWatching.filterNot { it.mediaKey == progress.mediaKey })
+            .filter { !it.completed && it.fraction in 0.01f..0.95f }
+            .sortedByDescending { it.updatedAt }
+        val existingItem = current.itemsById[progress.itemId]
+        val nextItems = if (existingItem != null) {
+            current.items.map { if (it.id == progress.itemId) it.copy(progress = progress) else it }
+        } else {
+            current.items
         }
-        val current = settings.first()
-        if (current.traktClientId.isNotBlank() && current.traktAccessToken.isNotBlank()) {
-            traktClient.pushProgress(current.traktClientId, current.traktAccessToken, progress)
+        val nextMap = if (existingItem != null) {
+            current.itemsById + (progress.itemId to existingItem.copy(progress = progress))
+        } else {
+            current.itemsById
+        }
+        _snapshot.value = current.copy(
+            items = nextItems,
+            itemsById = nextMap,
+            continueWatching = updatedContinue,
+        )
+
+        if (pushRemote || progress.completed) {
+            val s = settings.first()
+            if (s.traktClientId.isNotBlank() && s.traktAccessToken.isNotBlank()) {
+                traktClient.pushProgress(s.traktClientId, s.traktAccessToken, progress)
+            }
         }
     }
 
@@ -478,21 +522,22 @@ class CineoRepository private constructor(context: Context) {
         val totalSeries = db.countItems(activePlaylistId, MediaKind.SERIES)
         val watchlistKeys = db.getWatchlistKeys()
         val progressList = db.getProgressList()
-        val enrichments = db.getAllEnrichments()
         val progressByItem = progressList.groupBy { it.itemId }.mapValues { it.value.maxByOrNull { p -> p.updatedAt } }
 
         val recentMovies = db.getVodItems(activePlaylistId, MediaKind.MOVIE, languagePreference = langPref, orderBy = "added_at DESC", limit = 160)
-        val topMovies = db.getVodItems(activePlaylistId, MediaKind.MOVIE, languagePreference = langPref, orderBy = "COALESCE(rating, 0) DESC, added_at DESC", limit = 160)
+        val topMoviesRaw = db.getVodItems(activePlaylistId, MediaKind.MOVIE, languagePreference = langPref, orderBy = "COALESCE(rating, 0) DESC, added_at DESC", limit = 160)
         val recentSeries = db.getVodItems(activePlaylistId, MediaKind.SERIES, languagePreference = langPref, orderBy = "added_at DESC", limit = 160)
         val topSeries = db.getVodItems(activePlaylistId, MediaKind.SERIES, languagePreference = langPref, orderBy = "COALESCE(rating, 0) DESC, added_at DESC", limit = 160)
         val resumeItems = db.getVodItemsByIds(progressList.map { it.itemId }.distinct())
         val savedItems = db.getVodItemsByMergeKeys(watchlistKeys)
 
         val grouped = groupByRelease(
-            (recentMovies + topMovies + recentSeries + topSeries + resumeItems + savedItems).distinctBy { it.id },
+            (recentMovies + topMoviesRaw + recentSeries + topSeries + resumeItems + savedItems).distinctBy { it.id },
             langPref,
         )
-        val sourceCounts = db.countSourcesForMergeKeys(grouped.map { it.mergeKey })
+        val mergeKeys = grouped.map { it.mergeKey }
+        val enrichments = db.getEnrichmentsForMergeKeys(mergeKeys)
+        val sourceCounts = db.countSourcesForMergeKeys(mergeKeys)
 
         val combined = grouped.map { base ->
             val withEnrich = enrichments[base.mergeKey]?.let { applyEnrichment(base, it) } ?: base
@@ -502,6 +547,14 @@ class CineoRepository private constructor(context: Context) {
                 progress = progressByItem[withEnrich.id],
             )
         }
+
+        val moviesList = combined.filter { it.kind == MediaKind.MOVIE }
+        val seriesList = combined.filter { it.kind == MediaKind.SERIES }
+        val topMovies = moviesList.sortedByDescending { it.rating ?: 0.0 }.take(10)
+        val featured = combined.sortedByDescending { it.rating ?: 0.0 }.take(5)
+        val recentItems = combined.sortedByDescending { it.addedAt }.take(10)
+        val itemsById = combined.associateBy { it.id }
+        val fourKCount = moviesList.count { it.qualityTag.contains("4K", ignoreCase = true) }
 
         val continueWatching = progressList
             .filter { !it.completed && it.fraction in 0.01f..0.95f }
@@ -513,6 +566,13 @@ class CineoRepository private constructor(context: Context) {
             playlists = playlists,
             categories = categories,
             items = combined,
+            movies = moviesList,
+            series = seriesList,
+            topMovies = topMovies,
+            featured = featured,
+            recentItems = recentItems,
+            itemsById = itemsById,
+            fourKMovieCount = fourKCount,
             continueWatching = continueWatching,
             watchlistItems = watchlistItems,
             totalMovieCount = totalMovies,

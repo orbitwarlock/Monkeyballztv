@@ -24,18 +24,22 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.cineo.core.model.VodItem
 import com.cineo.mobile.ui.theme.LocalCineoPalette
 
@@ -70,49 +74,57 @@ fun CinematicArtwork(
     modifier: Modifier = Modifier,
     showTypographyFallback: Boolean = true,
     imageAlignment: Alignment = Alignment.TopCenter,
+    decodeWidthDp: Dp = 180.dp,
+    decodeHeightDp: Dp = 260.dp,
 ) {
     val primary = Color(accentHex)
-    val secondary = Color(secondaryAccentHex)
-    Box(
-        modifier = modifier.background(
-            Brush.linearGradient(
-                colors = listOf(primary, secondary, Color(0xFF0A0D16)),
-            ),
-        ),
-    ) {
-        // Subtle ambient cinema orb
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(primary.copy(alpha = 0.55f), Color.Transparent),
-                    ),
-                ),
-        )
-        if (!url.isNullOrBlank()) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    if (!url.isNullOrBlank()) {
+        val widthPx = with(density) { decodeWidthDp.roundToPx().coerceAtLeast(120) }
+        val heightPx = with(density) { decodeHeightDp.roundToPx().coerceAtLeast(120) }
+        val request = remember(url, widthPx, heightPx) {
+            ImageRequest.Builder(context)
+                .data(url)
+                .size(widthPx, heightPx)
+                .allowRgb565(true)
+                .build()
+        }
+        // Single flat placeholder color underneath loaded images (zero hidden gradient overdraw).
+        Box(modifier = modifier.background(primary.copy(alpha = 0.2f))) {
             AsyncImage(
-                model = url,
+                model = request,
                 contentDescription = title,
                 contentScale = ContentScale.Crop,
                 alignment = imageAlignment,
                 modifier = Modifier.fillMaxSize(),
             )
-        } else if (showTypographyFallback) {
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(12.dp),
-            ) {
-                Text(
-                    text = title.uppercase(),
-                    color = Color.White.copy(alpha = 0.9f),
-                    fontWeight = FontWeight.Black,
-                    fontSize = 13.sp,
-                    letterSpacing = 0.8.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+        }
+    } else {
+        val secondary = Color(secondaryAccentHex)
+        Box(
+            modifier = modifier.background(
+                Brush.linearGradient(
+                    colors = listOf(primary, secondary, Color(0xFF0A0D16)),
+                ),
+            ),
+        ) {
+            if (showTypographyFallback) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(12.dp),
+                ) {
+                    Text(
+                        text = title.uppercase(),
+                        color = Color.White.copy(alpha = 0.9f),
+                        fontWeight = FontWeight.Black,
+                        fontSize = 13.sp,
+                        letterSpacing = 0.8.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }
@@ -159,6 +171,8 @@ fun PosterCard(
                     title = item.cleanTitle,
                     accentHex = item.accentHex,
                     secondaryAccentHex = item.secondaryAccentHex,
+                    decodeWidthDp = width,
+                    decodeHeightDp = height,
                     modifier = Modifier.fillMaxSize(),
                 )
                 Box(

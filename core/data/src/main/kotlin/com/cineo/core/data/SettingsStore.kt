@@ -32,6 +32,8 @@ class SettingsStore(private val context: Context) {
         val hardwareDecoder = booleanPreferencesKey("hardware_decoder")
         val subtitleLang = stringPreferencesKey("subtitle_lang")
         val languagePref = stringPreferencesKey("language_pref")
+        val liteMode = booleanPreferencesKey("lite_mode")
+        val languageBackfillDone = booleanPreferencesKey("language_backfill_done")
         val lastSyncMessage = stringPreferencesKey("last_sync_message")
         val lastSyncedAt = longPreferencesKey("last_synced_at")
     }
@@ -58,6 +60,8 @@ class SettingsStore(private val context: Context) {
             preferHardwareDecoder = prefs[Keys.hardwareDecoder] ?: true,
             preferredSubtitleLang = prefs[Keys.subtitleLang] ?: "en",
             languagePreference = langPref,
+            liteMode = prefs[Keys.liteMode] ?: false,
+            languageBackfillDone = prefs[Keys.languageBackfillDone] ?: false,
             lastSyncMessage = prefs[Keys.lastSyncMessage] ?: "Monkeyballz TV demo catalog ready",
             lastSyncedAt = prefs[Keys.lastSyncedAt] ?: 0L,
         )
@@ -82,6 +86,8 @@ class SettingsStore(private val context: Context) {
                 preferHardwareDecoder = prefs[Keys.hardwareDecoder] ?: true,
                 preferredSubtitleLang = prefs[Keys.subtitleLang] ?: "en",
                 languagePreference = LanguagePreference.entries.firstOrNull { it.name == prefs[Keys.languagePref] } ?: LanguagePreference.EN_THEN_ES,
+                liteMode = prefs[Keys.liteMode] ?: false,
+                languageBackfillDone = prefs[Keys.languageBackfillDone] ?: false,
                 lastSyncMessage = prefs[Keys.lastSyncMessage] ?: "Monkeyballz TV demo catalog ready",
                 lastSyncedAt = prefs[Keys.lastSyncedAt] ?: 0L,
             )
@@ -104,6 +110,8 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.hardwareDecoder] = next.preferHardwareDecoder
             prefs[Keys.subtitleLang] = next.preferredSubtitleLang
             prefs[Keys.languagePref] = next.languagePreference.name
+            prefs[Keys.liteMode] = next.liteMode
+            prefs[Keys.languageBackfillDone] = next.languageBackfillDone
             prefs[Keys.lastSyncMessage] = next.lastSyncMessage
             prefs[Keys.lastSyncedAt] = next.lastSyncedAt
         }

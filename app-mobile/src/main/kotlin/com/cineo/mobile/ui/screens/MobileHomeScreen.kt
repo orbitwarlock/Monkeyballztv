@@ -83,11 +83,12 @@ fun MobileHomeScreen(
     onOpenSettings: () -> Unit,
 ) {
     val palette = LocalCineoPalette.current
-    val featured = remember(snapshot.items) {
-        snapshot.items.sortedByDescending { it.rating ?: 0.0 }.take(5)
-    }
-    val movies = remember(snapshot.items) { snapshot.items.filter { it.kind == MediaKind.MOVIE } }
-    val series = remember(snapshot.items) { snapshot.items.filter { it.kind == MediaKind.SERIES } }
+    val featured = snapshot.featured
+    val series = snapshot.series
+    val topMovies = snapshot.topMovies
+    val recentItems = snapshot.recentItems
+    val itemsById = snapshot.itemsById
+    val fourKCount = snapshot.fourKMovieCount
     val activePlaylistLabel = remember(snapshot.playlists, settings.activePlaylistId) {
         snapshot.playlists.firstOrNull { it.id == settings.activePlaylistId }?.name ?: "All Playlists"
     }
@@ -173,12 +174,13 @@ fun MobileHomeScreen(
         }
 
         // Featured Hero Carousel
-        if (featured.isNotEmpty()) {
-            item {
+        if (featured.isNotEmpty() && !settings.liteMode) {
+            item(contentType = "hero") {
                 val pagerState = rememberPagerState(pageCount = { featured.size })
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     HorizontalPager(
                         state = pagerState,
+                        beyondViewportPageCount = 0,
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         pageSpacing = 12.dp,
                     ) { page ->
@@ -209,15 +211,15 @@ fun MobileHomeScreen(
 
         // Continue Watching
         if (snapshot.continueWatching.isNotEmpty()) {
-            item {
+            item(contentType = "row") {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     SectionHeader("Continue watching", onAction = { onNavigateTab("mylist") })
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        items(snapshot.continueWatching, key = { it.mediaKey }) { progress ->
-                            val matched = snapshot.items.firstOrNull { it.id == progress.itemId }
+                        items(snapshot.continueWatching, key = { it.mediaKey }, contentType = { "continue" }) { progress ->
+                            val matched = itemsById[progress.itemId]
                             ContinueWatchingCard(
                                 progress = progress,
                                 accentHex = matched?.accentHex ?: 0xFF1E3A8A,
@@ -265,7 +267,7 @@ fun MobileHomeScreen(
                     )
                     QuickActionTile(
                         title = "4K Releases",
-                        subtitle = "${movies.count { it.qualityTag.contains("4K") }} titles",
+                        subtitle = "$fourKCount titles",
                         icon = Icons.Rounded.AutoAwesome,
                         iconTint = palette.starGold,
                         modifier = Modifier.weight(1f),
@@ -276,15 +278,15 @@ fun MobileHomeScreen(
         }
 
         // Top 10 Movies Today
-        if (movies.isNotEmpty()) {
-            item {
+        if (topMovies.isNotEmpty()) {
+            item(contentType = "row") {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     SectionHeader("Top 10 Movies Today", onAction = { onNavigateTab("movies") })
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        itemsIndexed(movies.sortedByDescending { it.rating ?: 0.0 }.take(10), key = { _, it -> it.id }) { idx, item ->
+                        itemsIndexed(topMovies, key = { _, it -> it.id }, contentType = { _, _ -> "poster" }) { idx, item ->
                             PosterCard(item = item, rank = idx + 1, onClick = { onOpenDetail(item) })
                         }
                     }
@@ -294,14 +296,14 @@ fun MobileHomeScreen(
 
         // Trending Series
         if (series.isNotEmpty()) {
-            item {
+            item(contentType = "row") {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     SectionHeader("Trending Series", onAction = { onNavigateTab("series") })
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        items(series, key = { it.id }) { item ->
+                        items(series, key = { it.id }, contentType = { "poster" }) { item ->
                             PosterCard(item = item, onClick = { onOpenDetail(item) })
                         }
                     }
@@ -310,14 +312,14 @@ fun MobileHomeScreen(
         }
 
         // Recently Added
-        item {
+        item(contentType = "row") {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 SectionHeader("Recently Added", onAction = { onNavigateTab("movies") })
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    items(snapshot.items.sortedByDescending { it.addedAt }.take(10), key = { it.id }) { item ->
+                    items(recentItems, key = { it.id }, contentType = { "poster" }) { item ->
                         PosterCard(item = item, width = 118.dp, height = 172.dp, onClick = { onOpenDetail(item) })
                     }
                 }
@@ -348,6 +350,8 @@ private fun HeroBannerCard(
             title = item.cleanTitle,
             accentHex = item.accentHex,
             secondaryAccentHex = item.secondaryAccentHex,
+            decodeWidthDp = 420.dp,
+            decodeHeightDp = 320.dp,
             showTypographyFallback = false,
             modifier = Modifier.fillMaxSize(),
         )

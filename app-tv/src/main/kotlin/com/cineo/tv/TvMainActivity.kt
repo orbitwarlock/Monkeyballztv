@@ -105,7 +105,7 @@ class TvMainActivity : ComponentActivity() {
                 var launchUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
 
                 LaunchedEffect(Unit) {
-                    launchUpdate = AppUpdater.checkForUpdate(applicationContext, isTv = true).getOrNull()
+                    launchUpdate = AppUpdater.checkForUpdate(applicationContext, isTv = true, forceRefresh = false).getOrNull()
                 }
 
                 LaunchedEffect(detailItemId) {
@@ -214,6 +214,7 @@ class TvMainActivity : ComponentActivity() {
                                 when (activeNav) {
                                     "home" -> TvHomeScreen(
                                         snapshot = snapshot,
+                                        liteMode = settings.liteMode,
                                         onOpenDetail = { item -> detailItem = item; detailItemId = item.id },
                                         onPlayItem = { item ->
                                             if (item.kind == MediaKind.SERIES) {
@@ -235,7 +236,7 @@ class TvMainActivity : ComponentActivity() {
                                         },
                                         onToggleWatchlist = { item -> scope.launch { repository.toggleWatchlist(item) } },
                                         onResumeProgress = { p ->
-                                            val matched = snapshot.items.firstOrNull { it.id == p.itemId }
+                                            val matched = snapshot.itemsById[p.itemId]
                                             if (matched != null) {
                                                 detailItem = matched
                                                 detailItemId = matched.id
@@ -244,28 +245,33 @@ class TvMainActivity : ComponentActivity() {
                                     )
                                     "movies" -> TvBrowseGridScreen(
                                         title = "Movies",
-                                        items = snapshot.items.filter { it.kind == MediaKind.MOVIE },
+                                        items = snapshot.movies,
+                                        liteMode = settings.liteMode,
                                         onOpenDetail = { item -> detailItem = item; detailItemId = item.id },
                                     )
                                     "series" -> TvBrowseGridScreen(
                                         title = "TV Series",
-                                        items = snapshot.items.filter { it.kind == MediaKind.SERIES },
+                                        items = snapshot.series,
+                                        liteMode = settings.liteMode,
                                         onOpenDetail = { item -> detailItem = item; detailItemId = item.id },
                                     )
                                     "mylist" -> TvBrowseGridScreen(
                                         title = "My List",
                                         items = snapshot.watchlistItems,
+                                        liteMode = settings.liteMode,
                                         onOpenDetail = { item -> detailItem = item; detailItemId = item.id },
                                     )
                                     "search" -> TvSearchScreen(
                                         repository = repository,
                                         snapshot = snapshot,
+                                        liteMode = settings.liteMode,
                                         onOpenDetail = { item -> detailItem = item; detailItemId = item.id },
                                     )
                                     "settings" -> TvSettingsScreen(
                                         repository = repository,
                                         snapshot = snapshot,
                                         settings = settings,
+                                        initialUpdate = launchUpdate,
                                     )
                                 }
                                 launchUpdate?.let { update ->
@@ -277,7 +283,6 @@ class TvMainActivity : ComponentActivity() {
                                             .padding(top = 20.dp, end = 28.dp)
                                             .focusable()
                                             .clickable {
-                                                launchUpdate = null
                                                 activeNav = "settings"
                                             },
                                     ) {

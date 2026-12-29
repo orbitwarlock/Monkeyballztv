@@ -38,6 +38,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -196,19 +197,26 @@ fun TvPosterCard(
     rank: Int? = null,
     width: Dp = 148.dp,
     height: Dp = 214.dp,
+    liteMode: Boolean = false,
     onClick: () -> Unit,
 ) {
     val palette = LocalTvPalette.current
+    val density = LocalDensity.current
+    val decodeW = remember(density, width) { with(density) { width.roundToPx().coerceIn(140, 260) } }
+    val decodeH = remember(density, height) { with(density) { height.roundToPx().coerceIn(200, 380) } }
     var focused by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
             .width(if (rank != null) width + 32.dp else width)
-            .graphicsLayer {
-                val s = if (focused) 1.04f else 1f
-                scaleX = s
-                scaleY = s
-            }
+            .then(
+                if (liteMode) Modifier
+                else Modifier.graphicsLayer {
+                    val s = if (focused) 1.04f else 1f
+                    scaleX = s
+                    scaleY = s
+                },
+            )
             .onFocusChanged { focused = it.isFocused }
             .focusable()
             .clickable(onClick = onClick),
@@ -241,8 +249,8 @@ fun TvPosterCard(
                     accentHex = item.accentHex,
                     secondaryAccentHex = item.secondaryAccentHex,
                     showFallbackTitle = true,
-                    decodeWidthPx = 210,
-                    decodeHeightPx = 300,
+                    decodeWidthPx = decodeW,
+                    decodeHeightPx = decodeH,
                     modifier = Modifier.fillMaxSize(),
                 )
                 item.rating?.let { r ->

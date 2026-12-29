@@ -49,6 +49,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import coil.Coil
+import com.cineo.core.data.ApkVerificationResult
 import com.cineo.core.data.AppUpdateInfo
 import com.cineo.core.data.AppUpdater
 import com.cineo.core.data.CineoRepository
@@ -64,15 +69,19 @@ import com.cineo.tv.ui.components.TvFocusButton
 import com.cineo.tv.ui.components.TvPosterCard
 import com.cineo.tv.ui.theme.LocalTvPalette
 import com.cineo.tv.ui.theme.tvPaletteFor
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.File
 
 @Composable
 fun TvBrowseGridScreen(
     title: String,
     items: List<VodItem>,
+    liteMode: Boolean = false,
     onOpenDetail: (VodItem) -> Unit,
 ) {
     val palette = LocalTvPalette.current
+    val maxCount = if (liteMode) 60 else 120
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -87,8 +96,8 @@ fun TvBrowseGridScreen(
             horizontalArrangement = Arrangement.spacedBy(16.dp),
             contentPadding = PaddingValues(bottom = 48.dp),
         ) {
-            items(items.take(120), key = { it.id }, contentType = { "poster" }) { item ->
-                TvPosterCard(item = item, onClick = { onOpenDetail(item) })
+            items(items.take(maxCount), key = { it.id }, contentType = { "poster" }) { item ->
+                TvPosterCard(item = item, liteMode = liteMode, onClick = { onOpenDetail(item) })
             }
         }
     }
@@ -98,6 +107,7 @@ fun TvBrowseGridScreen(
 fun TvSearchScreen(
     repository: CineoRepository,
     snapshot: CineoSnapshot,
+    liteMode: Boolean = false,
     onOpenDetail: (VodItem) -> Unit,
 ) {
     val palette = LocalTvPalette.current
@@ -105,10 +115,11 @@ fun TvSearchScreen(
     var filtered by remember { mutableStateOf<List<VodItem>>(emptyList()) }
 
     LaunchedEffect(query, snapshot.totalMovieCount, snapshot.totalSeriesCount) {
+        if (query.isNotBlank()) delay(180)
         filtered = repository.queryCatalog(
             searchQuery = query.takeIf { it.isNotBlank() },
             sortMode = "Top Rated",
-            limit = 80,
+            limit = if (liteMode) 50 else 80,
         )
     }
     Column(
@@ -134,7 +145,7 @@ fun TvSearchScreen(
             contentPadding = PaddingValues(bottom = 48.dp),
         ) {
             items(filtered, key = { it.id }, contentType = { "poster" }) { item ->
-                TvPosterCard(item = item, onClick = { onOpenDetail(item) })
+                TvPosterCard(item = item, liteMode = liteMode, onClick = { onOpenDetail(item) })
             }
         }
     }
@@ -145,20 +156,63 @@ fun TvSettingsScreen(
     repository: CineoRepository,
     snapshot: CineoSnapshot,
     settings: AppSettings,
+    initialUpdate: AppUpdateInfo? = null,
 ) {
     val palette = LocalTvPalette.current
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val currentVersion = remember(context) { AppUpdater.getCurrentVersionName(context) }
-    var feedback by remember { mutableStateOf<String?>(null) }
+    val currentVersionCode = remember(context) { AppUpdater.getCurrentVersionCode(context) }
+    val installedSigShort = remember(context) { AppUpdater.getInstalledSignatureSha256(context)?.take(11) ?: "unknown" }
+    var feedback by remember { mutableStateOf<String?>(AppUpdater.getLastCheckStatus(context).takeIf { it.isNotBlank() }) }
     var checkingUpdate by remember { mutableStateOf(false) }
-    var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
+    var availableUpdate by remember(initialUpdate) { mutableStateOf(initialUpdate) }
+    var pendingPermissionInstall by remember { mutableStateOf(false) }
+    var downloadedApk by remember { mutableStateOf<File?>(null) }
+    var signatureMismatchMsg by remember { mutableStateOf<String?>(null) }
     var downloadPercent by remember { mutableStateOf<Int?>(null) }
     var showQrModal by remember { mutableStateOf(false) }
     var playlistName by remember { mutableStateOf("") }
     var serverUrl by remember { mutableStateOf("") }
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
+
+    fun installVerifiedTvApk(apk: File, update: AppUpdateInfo) {
+        when (val verify = AppUpdater.verifyDownloadedApk(context, apk)) {
+            is ApkVerificationResult.Valid -> {
+                signatureMismatchMsg = null
+                feedback = "Opening installer for v${update.versionName}..."
+                AppUpdater.launchInstaller(context, apk).onFailure { err ->
+                    feedback = err.message ?: "No package installer found on TV"
+                }
+            }
+            is ApkVerificationResult.SignatureMismatch -> {
+                signatureMismatchMsg =
+                    "Signature mismatch (installed: ${verify.installedSigShort}… vs update: ${verify.apkSigShort}…). " +
+                    "Uninstall the old TV build ONCE, then install v${update.versionName}. Future updates will install in-place."
+                feedback = "Uninstall once required to switch signing key."
+            }
+            is ApkVerificationResult.Invalid -> {
+                feedback = "Invalid APK: ${verify.reason}"
+            }
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && pendingPermissionInstall && AppUpdater.canInstallPackages(context)) {
+                pendingPermissionInstall = false
+                val upd = availableUpdate ?: return@LifecycleEventObserver
+                val existing = downloadedApk
+                if (existing != null && existing.exists()) {
+                    installVerifiedTvApk(existing, upd)
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -219,7 +273,10 @@ fun TvSettingsScreen(
                 modifier = Modifier.fillMaxWidth(0.75f),
             ) {
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("App Updates (v$currentVersion)", color = palette.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Text("App Updates (v$currentVersion • build $currentVersionCode • Key $installedSigShort…)", color = palette.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                    signatureMismatchMsg?.let { warn ->
+                        Text(warn, color = Color(0xFFFCA5A5), fontSize = 12.sp)
+                    }
                     val pct = downloadPercent
                     if (pct != null) {
                         LinearProgressIndicator(
@@ -228,15 +285,16 @@ fun TvSettingsScreen(
                             trackColor = palette.surfaceElevated,
                             modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(50)),
                         )
-                        Text("Downloading update... $pct%", color = palette.accent, fontSize = 13.sp)
+                        Text("Downloading & verifying update... $pct%", color = palette.accent, fontSize = 13.sp)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         TvFocusButton(if (checkingUpdate) "Checking..." else "Check for Updates") {
                             if (checkingUpdate) return@TvFocusButton
                             checkingUpdate = true
+                            signatureMismatchMsg = null
                             feedback = "Checking GitHub Releases..."
                             scope.launch {
-                                val res = AppUpdater.checkForUpdate(context, isTv = true)
+                                val res = AppUpdater.checkForUpdate(context, isTv = true, forceRefresh = true)
                                 checkingUpdate = false
                                 res.onSuccess { found ->
                                     availableUpdate = found
@@ -249,18 +307,55 @@ fun TvSettingsScreen(
                         availableUpdate?.let { update ->
                             TvFocusButton("Install v${update.versionName}", isPrimary = true) {
                                 if (!AppUpdater.canInstallPackages(context)) {
+                                    pendingPermissionInstall = true
                                     feedback = "Allow 'Install unknown apps' for Monkeyballz TV first"
-                                    AppUpdater.openInstallPermissionSettings(context)
+                                    AppUpdater.openInstallPermissionSettings(context).onFailure {
+                                        pendingPermissionInstall = false
+                                        feedback = "TV blocked unknown-app settings. Copy link or open release page instead."
+                                    }
                                     return@TvFocusButton
                                 }
                                 scope.launch {
                                     downloadPercent = 0
                                     val res = AppUpdater.downloadUpdateApk(context, update) { p -> downloadPercent = p }
                                     downloadPercent = null
-                                    res.onSuccess { apk -> AppUpdater.launchInstaller(context, apk) }
-                                        .onFailure { err -> feedback = err.message ?: "Download failed" }
+                                    res.onSuccess { apk ->
+                                        downloadedApk = apk
+                                        installVerifiedTvApk(apk, update)
+                                    }.onFailure { err -> feedback = err.message ?: "Download failed" }
                                 }
                             }
+                            TvFocusButton("Copy Link") {
+                                AppUpdater.copyToClipboard(context, "Monkeyballz TV APK", update.downloadUrl)
+                                feedback = "APK download URL copied"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // TV Performance / Low-RAM Mode
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Performance (2 GB RAM TV Boxes)", color = palette.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    TvFocusButton(
+                        label = if (settings.liteMode) "Lite Mode: ON" else "Lite Mode: OFF",
+                        isPrimary = settings.liteMode,
+                    ) {
+                        scope.launch {
+                            repository.setLiteMode(!settings.liteMode)
+                            feedback = if (!settings.liteMode) "Lite Mode enabled (faster UI, lower RAM)" else "Lite Mode disabled"
+                        }
+                    }
+                    TvFocusButton("Clear Image Cache") {
+                        scope.launch {
+                            val loader = Coil.imageLoader(context)
+                            loader.memoryCache?.clear()
+                            @Suppress("OPT_IN_USAGE")
+                            loader.diskCache?.clear()
+                            feedback = "TV image cache cleared"
                         }
                     }
                 }

@@ -41,11 +41,15 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -54,8 +58,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.Coil
+import com.cineo.core.data.ApkVerificationResult
 import com.cineo.core.data.AppUpdateInfo
 import com.cineo.core.data.AppUpdater
+import java.io.File
 import com.cineo.core.data.CineoRepository
 import com.cineo.core.data.CineoSnapshot
 import com.cineo.core.model.AppSettings
@@ -71,12 +78,16 @@ fun MobileSettingsScreen(
     repository: CineoRepository,
     snapshot: CineoSnapshot,
     settings: AppSettings,
+    initialUpdate: AppUpdateInfo? = null,
     onBack: () -> Unit,
 ) {
     val palette = LocalCineoPalette.current
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val currentVersion = remember(context) { AppUpdater.getCurrentVersionName(context) }
+    val currentVersionCode = remember(context) { AppUpdater.getCurrentVersionCode(context) }
+    val installedSigShort = remember(context) { AppUpdater.getInstalledSignatureSha256(context)?.take(11) ?: "unknown" }
 
     var showAddPlaylist by remember { mutableStateOf(false) }
     var showExportJson by remember { mutableStateOf<String?>(null) }
@@ -84,9 +95,59 @@ fun MobileSettingsScreen(
     var traktDeviceCode by remember { mutableStateOf<TraktDeviceCode?>(null) }
     var feedback by remember { mutableStateOf<String?>(null) }
     var checkingUpdate by remember { mutableStateOf(false) }
-    var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
-    var updateStatus by remember { mutableStateOf<String?>(null) }
+    var availableUpdate by remember(initialUpdate) { mutableStateOf(initialUpdate) }
+    var pendingPermissionInstall by remember { mutableStateOf(false) }
+    var downloadedApk by remember { mutableStateOf<File?>(null) }
+    var signatureMismatchMsg by remember { mutableStateOf<String?>(null) }
+    var updateStatus by remember { mutableStateOf<String?>(AppUpdater.getLastCheckStatus(context).takeIf { it.isNotBlank() }) }
     var downloadPercent by remember { mutableStateOf<Int?>(null) }
+
+    fun installVerifiedApk(apk: File, update: AppUpdateInfo) {
+        when (val verify = AppUpdater.verifyDownloadedApk(context, apk)) {
+            is ApkVerificationResult.Valid -> {
+                signatureMismatchMsg = null
+                updateStatus = "Opening installer for v${update.versionName}..."
+                AppUpdater.launchInstaller(context, apk).onFailure { err ->
+                    updateStatus = err.message ?: "Could not open package installer"
+                }
+            }
+            is ApkVerificationResult.SignatureMismatch -> {
+                signatureMismatchMsg =
+                    "Signature mismatch (installed: ${verify.installedSigShort}… vs update: ${verify.apkSigShort}…). " +
+                    "Uninstall your old build ONCE, then install v${update.versionName} from the release page. All future updates will install in-place."
+                updateStatus = "Uninstall once required to switch to the persistent signing key."
+            }
+            is ApkVerificationResult.Invalid -> {
+                updateStatus = "Invalid APK: ${verify.reason}"
+            }
+        }
+    }
+
+    // Auto-resume install after the user enables "Install unknown apps" and returns.
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && pendingPermissionInstall && AppUpdater.canInstallPackages(context)) {
+                pendingPermissionInstall = false
+                val upd = availableUpdate ?: return@LifecycleEventObserver
+                val existing = downloadedApk
+                if (existing != null && existing.exists()) {
+                    installVerifiedApk(existing, upd)
+                } else {
+                    scope.launch {
+                        downloadPercent = 0
+                        val res = AppUpdater.downloadUpdateApk(context, upd) { p -> downloadPercent = p }
+                        downloadPercent = null
+                        res.onSuccess { apk ->
+                            downloadedApk = apk
+                            installVerifiedApk(apk, upd)
+                        }.onFailure { err -> updateStatus = err.message ?: "Download failed" }
+                    }
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     var tmdbKey by remember(settings.tmdbApiKey) { mutableStateOf(settings.tmdbApiKey) }
     var omdbKey by remember(settings.omdbApiKey) { mutableStateOf(settings.omdbApiKey) }
@@ -179,12 +240,22 @@ fun MobileSettingsScreen(
             SettingsCard("App Updates", Icons.Rounded.SystemUpdate) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "Installed: v$currentVersion • Source: github.com/${AppUpdater.GITHUB_OWNER}/${AppUpdater.GITHUB_REPO}",
+                        text = "Installed: v$currentVersion (build $currentVersionCode) • Key: $installedSigShort…",
                         color = palette.textSecondary,
                         fontSize = 11.sp,
                     )
                     updateStatus?.let { msg ->
                         Text(msg, color = palette.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    signatureMismatchMsg?.let { warn ->
+                        Surface(
+                            color = Color(0xFFEF4444).copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.55f)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(warn, color = Color(0xFFFCA5A5), fontSize = 11.sp, modifier = Modifier.padding(10.dp))
+                        }
                     }
                     val update = availableUpdate
                     if (update != null) {
@@ -194,7 +265,7 @@ fun MobileSettingsScreen(
                             border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.5f)),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text("New version available: v${update.versionName}", color = palette.textPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                                 Text(update.releaseNotes.take(240), color = palette.textSecondary, fontSize = 11.sp)
                                 val pct = downloadPercent
@@ -205,13 +276,17 @@ fun MobileSettingsScreen(
                                         trackColor = palette.background,
                                         modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(50)),
                                     )
-                                    Text("Downloading update... $pct%", color = palette.accent, fontSize = 11.sp)
+                                    Text("Downloading & verifying update... $pct%", color = palette.accent, fontSize = 11.sp)
                                 } else {
                                     Button(
                                         onClick = {
                                             if (!AppUpdater.canInstallPackages(context)) {
-                                                updateStatus = "Allow 'Install unknown apps' for Monkeyballz TV, then tap Install again."
-                                                AppUpdater.openInstallPermissionSettings(context)
+                                                pendingPermissionInstall = true
+                                                updateStatus = "Enable 'Install unknown apps' — install will resume automatically."
+                                                AppUpdater.openInstallPermissionSettings(context).onFailure {
+                                                    pendingPermissionInstall = false
+                                                    updateStatus = "Could not open install permission settings."
+                                                }
                                                 return@Button
                                             }
                                             scope.launch {
@@ -219,8 +294,8 @@ fun MobileSettingsScreen(
                                                 val res = AppUpdater.downloadUpdateApk(context, update) { p -> downloadPercent = p }
                                                 downloadPercent = null
                                                 res.onSuccess { apk ->
-                                                    updateStatus = "Opening installer for v${update.versionName}..."
-                                                    AppUpdater.launchInstaller(context, apk)
+                                                    downloadedApk = apk
+                                                    installVerifiedApk(apk, update)
                                                 }.onFailure { err ->
                                                     updateStatus = err.message ?: "Download failed"
                                                 }
@@ -230,15 +305,33 @@ fun MobileSettingsScreen(
                                         modifier = Modifier.fillMaxWidth(),
                                     ) { Text("Download & Install v${update.versionName}") }
                                 }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    TextButton(
+                                        onClick = {
+                                            AppUpdater.openReleasePage(context, update.releasePageUrl).onFailure {
+                                                updateStatus = "No browser available to open release page."
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                    ) { Text("Open Release Page", fontSize = 11.sp) }
+                                    TextButton(
+                                        onClick = {
+                                            AppUpdater.copyToClipboard(context, "Monkeyballz TV APK", update.downloadUrl)
+                                            updateStatus = "Download link copied!"
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                    ) { Text("Copy APK Link", fontSize = 11.sp) }
+                                }
                             }
                         }
                     }
                     Button(
                         onClick = {
                             checkingUpdate = true
+                            signatureMismatchMsg = null
                             updateStatus = "Checking GitHub Releases..."
                             scope.launch {
-                                val res = AppUpdater.checkForUpdate(context, isTv = false)
+                                val res = AppUpdater.checkForUpdate(context, isTv = false, forceRefresh = true)
                                 checkingUpdate = false
                                 res.onSuccess { found ->
                                     availableUpdate = found
@@ -253,6 +346,35 @@ fun MobileSettingsScreen(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(if (checkingUpdate) "Checking..." else "Check for Updates", color = palette.textPrimary)
+                    }
+                }
+            }
+        }
+
+        // Performance / Lite Mode
+        item {
+            SettingsCard("Performance & Storage", Icons.Rounded.AutoAwesome) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ToggleRow(
+                        title = "Lite / Low-RAM Mode",
+                        subtitle = "Disables hero carousel & extra layers for faster scrolling on older devices",
+                        checked = settings.liteMode,
+                        onCheckedChange = { checked -> scope.launch { repository.setLiteMode(checked) } },
+                    )
+                    Button(
+                        onClick = {
+                            scope.launch {
+                                val loader = Coil.imageLoader(context)
+                                loader.memoryCache?.clear()
+                                @Suppress("OPT_IN_USAGE")
+                                loader.diskCache?.clear()
+                                feedback = "Image cache cleared"
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.surfaceElevated),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Clear Image Cache", color = palette.textPrimary)
                     }
                 }
             }

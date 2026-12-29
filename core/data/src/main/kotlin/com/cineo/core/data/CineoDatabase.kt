@@ -19,8 +19,9 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 /**
- * Compact relational SQLite storage (v3) for massive Xtream catalogs (50,000-150,000+ titles).
- * Uses typed indexed columns, compiled batch inserts, language priority ordering, and lazy source grouping.
+ * Compact relational SQLite storage (v4) for massive Xtream catalogs (50,000-150,000+ titles).
+ * Uses WAL mode, FTS4 full-text search index, typed indexed columns, targeted enrichment lookup,
+ * compiled batch inserts, language priority ordering, and lazy pagination.
  */
 class CineoDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
     private val json = Json {
@@ -28,11 +29,19 @@ class CineoDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
         encodeDefaults = true
     }
 
+    override fun onConfigure(db: SQLiteDatabase) {
+        super.onConfigure(db)
+        // WAL mode lets search/browse reads run concurrently with streaming Xtream sync writes.
+        runCatching { db.enableWriteAheadLogging() }
+        runCatching { db.execSQL("PRAGMA synchronous = NORMAL") }
+    }
+
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE playlists (id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
         db.execSQL("CREATE TABLE categories (id TEXT PRIMARY KEY, playlist_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, clean_name TEXT NOT NULL)")
         db.execSQL("CREATE INDEX idx_cat_playlist ON categories(playlist_id, kind)")
         createVodTable(db)
+        createFtsTable(db)
         db.execSQL("CREATE TABLE episodes (id TEXT PRIMARY KEY, series_item_id TEXT NOT NULL, season_num INTEGER NOT NULL, ep_num INTEGER NOT NULL, payload TEXT NOT NULL)")
         db.execSQL("CREATE INDEX idx_ep_series ON episodes(series_item_id)")
         db.execSQL("CREATE TABLE watch_progress (media_key TEXT PRIMARY KEY, item_id TEXT NOT NULL, updated_at INTEGER NOT NULL, payload TEXT NOT NULL)")
@@ -50,6 +59,36 @@ class CineoDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
         } else if (oldVersion < 3) {
             runCatching { db.execSQL("ALTER TABLE vod_items ADD COLUMN lang_code TEXT NOT NULL DEFAULT 'OTHER'") }
             runCatching { db.execSQL("CREATE INDEX IF NOT EXISTS idx_vod_lang ON vod_items(lang_code)") }
+        }
+        if (oldVersion < 4) {
+            runCatching { db.execSQL("CREATE INDEX IF NOT EXISTS idx_vod_kind_lang_added ON vod_items(kind, lang_code, added_at DESC)") }
+            runCatching { db.execSQL("CREATE INDEX IF NOT EXISTS idx_vod_kind_lang_rating ON vod_items(kind, lang_code, rating DESC)") }
+            runCatching { db.execSQL("CREATE INDEX IF NOT EXISTS idx_vod_cat_kind ON vod_items(kind, cat_name)") }
+            runCatching {
+                createFtsTable(db)
+                rebuildFtsIndex(db)
+            }
+        }
+    }
+
+    private fun createFtsTable(db: SQLiteDatabase) {
+        // FTS4 is supported on all Android API 24+ SQLite builds (unlike FTS5 which can be absent on older OEM TV boxes).
+        db.execSQL(
+            """
+            CREATE VIRTUAL TABLE IF NOT EXISTS vod_fts USING fts4(
+                content='vod_items',
+                clean_title,
+                raw_title,
+                genres,
+                cast_csv
+            )
+            """.trimIndent(),
+        )
+    }
+
+    fun rebuildFtsIndex(db: SQLiteDatabase = writableDatabase) {
+        runCatching {
+            db.execSQL("INSERT INTO vod_fts(vod_fts) VALUES('rebuild')")
         }
     }
 
@@ -100,6 +139,9 @@ class CineoDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
         db.execSQL("CREATE INDEX idx_vod_title ON vod_items(clean_title_lc)")
         db.execSQL("CREATE INDEX idx_vod_cat ON vod_items(cat_name)")
         db.execSQL("CREATE INDEX idx_vod_lang ON vod_items(lang_code)")
+        db.execSQL("CREATE INDEX idx_vod_kind_lang_added ON vod_items(kind, lang_code, added_at DESC)")
+        db.execSQL("CREATE INDEX idx_vod_kind_lang_rating ON vod_items(kind, lang_code, rating DESC)")
+        db.execSQL("CREATE INDEX idx_vod_cat_kind ON vod_items(kind, cat_name)")
     }
 
     fun getPlaylists(): List<PlaylistAccount> = readJsonList("SELECT payload FROM playlists") { json.decodeFromString(it) }
@@ -123,6 +165,7 @@ class CineoDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
         } finally {
             db.endTransaction()
         }
+        rebuildFtsIndex(db)
     }
 
     fun clearPlaylistKind(playlistId: String, kind: MediaKind) {
@@ -243,6 +286,7 @@ class CineoDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
         clearPlaylistCatalog(account)
         insertCategoriesBatch(categories)
         insertVodItemsBatch(items)
+        rebuildFtsIndex()
     }
 
     fun upsertVodItem(item: VodItem) {
@@ -310,6 +354,7 @@ class CineoDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
         languagePreference: LanguagePreference = LanguagePreference.EN_THEN_ES,
         orderBy: String = "added_at DESC",
         limit: Int = 250,
+        offset: Int = 0,
     ): List<VodItem> {
         val clauses = mutableListOf<String>()
         val args = mutableListOf<String>()
@@ -325,7 +370,11 @@ class CineoDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
             clauses.add("LOWER(cat_name) = ?")
             args.add(categoryName.lowercase())
         }
-        if (!searchQuery.isNullOrBlank()) {
+        val ftsMatch = buildFtsMatchQuery(searchQuery)
+        if (ftsMatch != null) {
+            clauses.add("rowid IN (SELECT docid FROM vod_fts WHERE vod_fts MATCH ?)")
+            args.add(ftsMatch)
+        } else if (!searchQuery.isNullOrBlank()) {
             val like = "%${searchQuery.trim().lowercase()}%"
             clauses.add("(clean_title_lc LIKE ? OR LOWER(raw_title) LIKE ? OR LOWER(genres) LIKE ? OR LOWER(cast_csv) LIKE ?)")
             args.add(like); args.add(like); args.add(like); args.add(like)
@@ -342,7 +391,30 @@ class CineoDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
             ""
         }
         val where = if (clauses.isEmpty()) "" else " WHERE ${clauses.joinToString(" AND ")}"
-        return queryItems("SELECT $VOD_COLUMNS FROM vod_items$where ORDER BY $langOrderSql$orderBy LIMIT $limit", args.toTypedArray())
+        val offsetSql = if (offset > 0) " OFFSET $offset" else ""
+        val sql = "SELECT $VOD_COLUMNS FROM vod_items$where ORDER BY $langOrderSql$orderBy LIMIT $limit$offsetSql"
+        val items = queryItems(sql, args.toTypedArray())
+        // Fallback to LIKE only if FTS returned nothing (e.g., index pending rebuild or mid-word query).
+        if (items.isEmpty() && ftsMatch != null && !searchQuery.isNullOrBlank()) {
+            val likeClauses = clauses.filterNot { it.startsWith("rowid IN") }.toMutableList()
+            val likeArgs = args.filterNot { it == ftsMatch }.toMutableList()
+            val like = "%${searchQuery.trim().lowercase()}%"
+            likeClauses.add("(clean_title_lc LIKE ? OR LOWER(raw_title) LIKE ? OR LOWER(genres) LIKE ? OR LOWER(cast_csv) LIKE ?)")
+            likeArgs.add(like); likeArgs.add(like); likeArgs.add(like); likeArgs.add(like)
+            val likeWhere = " WHERE ${likeClauses.joinToString(" AND ")}"
+            return queryItems("SELECT $VOD_COLUMNS FROM vod_items$likeWhere ORDER BY $langOrderSql$orderBy LIMIT $limit$offsetSql", likeArgs.toTypedArray())
+        }
+        return items
+    }
+
+    private fun buildFtsMatchQuery(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val tokens = raw.trim()
+            .split(Regex("[^\\p{L}\\p{N}]+"))
+            .map { it.trim().lowercase() }
+            .filter { it.length >= 2 }
+        if (tokens.isEmpty()) return null
+        return tokens.joinToString(" ") { "$it*" }
     }
 
     fun backfillLanguageCodesIfNeeded() {
@@ -565,6 +637,29 @@ class CineoDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
         return null
     }
 
+    fun getEnrichmentsForMergeKeys(mergeKeys: Collection<String>): Map<String, MetadataEnrichment> {
+        if (mergeKeys.isEmpty()) return emptyMap()
+        val map = mutableMapOf<String, MetadataEnrichment>()
+        // Chunk by 400 to stay well under SQLite's 999 bind parameter limit.
+        mergeKeys.distinct().chunked(400).forEach { chunk ->
+            val placeholders = chunk.joinToString(",") { "?" }
+            runCatching {
+                readableDatabase.rawQuery(
+                    "SELECT merge_key, payload FROM enrichments WHERE merge_key IN ($placeholders)",
+                    chunk.toTypedArray(),
+                ).use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val key = cursor.getString(0)
+                        runCatching { json.decodeFromString<MetadataEnrichment>(cursor.getString(1)) }.getOrNull()?.let {
+                            map[key] = it
+                        }
+                    }
+                }
+            }
+        }
+        return map
+    }
+
     fun getAllEnrichments(): Map<String, MetadataEnrichment> {
         val map = mutableMapOf<String, MetadataEnrichment>()
         runCatching {
@@ -603,7 +698,7 @@ class CineoDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
 
     companion object {
         private const val DB_NAME = "cineo_vod.db"
-        private const val DB_VERSION = 3
+        private const val DB_VERSION = 4
         private const val VOD_COLUMNS =
             "id, remote_id, playlist_id, playlist_name, kind, raw_title, clean_title, year, cat_id, cat_name, " +
                 "poster_url, backdrop_url, rating, rating_source, genres, overview, cast_csv, director, " +

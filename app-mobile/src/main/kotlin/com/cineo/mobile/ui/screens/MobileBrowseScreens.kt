@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
@@ -24,6 +25,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -32,9 +35,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -57,20 +64,29 @@ fun MobileBrowseScreen(
     onOpenDetail: (VodItem) -> Unit,
 ) {
     val palette = LocalCineoPalette.current
+    val scope = rememberCoroutineScope()
     val categories = remember(snapshot.categories, kind) {
         snapshot.categories.filter { it.kind == kind }.distinctBy { it.cleanName }
     }
     var selectedCategory by remember { mutableStateOf("All") }
     var sortMode by remember { mutableStateOf("Top Rated") }
     var filtered by remember { mutableStateOf<List<VodItem>>(emptyList()) }
+    var nextOffset by remember { mutableIntStateOf(0) }
+    var hasMore by remember { mutableStateOf(false) }
+    var loadingMore by remember { mutableStateOf(false) }
+    val pageSize = 120
 
-    LaunchedEffect(snapshot.items, snapshot.totalMovieCount, snapshot.totalSeriesCount, kind, selectedCategory, sortMode) {
-        filtered = repository.queryCatalog(
+    LaunchedEffect(snapshot.totalMovieCount, snapshot.totalSeriesCount, kind, selectedCategory, sortMode) {
+        val page = repository.queryCatalog(
             kind = kind,
             categoryName = selectedCategory,
             sortMode = sortMode,
-            limit = 240,
+            limit = pageSize,
+            offset = 0,
         )
+        filtered = page
+        nextOffset = page.size
+        hasMore = page.size >= pageSize
     }
 
     val totalCount = if (kind == MediaKind.MOVIE) snapshot.totalMovieCount else snapshot.totalSeriesCount
@@ -123,8 +139,38 @@ fun MobileBrowseScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            items(filtered, key = { it.id }) { item ->
+            items(filtered, key = { it.id }, contentType = { "poster" }) { item ->
                 PosterCard(item = item, width = 108.dp, height = 160.dp, onClick = { onOpenDetail(item) })
+            }
+            if (hasMore && filtered.size < totalCount) {
+                item(span = { GridItemSpan(3) }, contentType = "load_more") {
+                    Button(
+                        onClick = {
+                            if (loadingMore) return@Button
+                            loadingMore = true
+                            scope.launch {
+                                val more = repository.queryCatalog(
+                                    kind = kind,
+                                    categoryName = selectedCategory,
+                                    sortMode = sortMode,
+                                    limit = pageSize,
+                                    offset = nextOffset,
+                                )
+                                val existingIds = filtered.mapTo(HashSet()) { it.id }
+                                val unique = more.filterNot { it.id in existingIds }
+                                filtered = filtered + unique
+                                nextOffset += more.size
+                                hasMore = more.size >= pageSize && unique.isNotEmpty()
+                                loadingMore = false
+                            }
+                        },
+                        enabled = !loadingMore,
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.surfaceElevated),
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    ) {
+                        Text(if (loadingMore) "Loading more..." else "Load More ($nextOffset / $totalCount)", color = palette.textPrimary)
+                    }
+                }
             }
         }
     }
@@ -141,10 +187,11 @@ fun MobileSearchScreen(
     var results by remember { mutableStateOf<List<VodItem>>(emptyList()) }
 
     LaunchedEffect(query, snapshot.totalMovieCount, snapshot.totalSeriesCount) {
+        if (query.isNotBlank()) delay(180)
         results = repository.queryCatalog(
             searchQuery = query.takeIf { it.isNotBlank() },
             sortMode = "Top Rated",
-            limit = 180,
+            limit = 120,
         )
     }
 
@@ -199,7 +246,7 @@ fun MobileSearchScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            items(results, key = { it.id }) { item ->
+            items(results, key = { it.id }, contentType = { "poster" }) { item ->
                 PosterCard(item = item, width = 108.dp, height = 160.dp, onClick = { onOpenDetail(item) })
             }
         }
@@ -248,7 +295,7 @@ fun MobileMyListScreen(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                items(snapshot.watchlistItems, key = { it.id }) { item ->
+                items(snapshot.watchlistItems, key = { it.id }, contentType = { "poster" }) { item ->
                     PosterCard(item = item, width = 108.dp, height = 160.dp, onClick = { onOpenDetail(item) })
                 }
             }

@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -17,14 +19,19 @@ android {
     }
 
     signingConfigs {
-        val ksPath = System.getenv("SIGNING_KEYSTORE_PATH")
-        if (!ksPath.isNullOrBlank()) {
+        val localSigningFile = rootProject.file("../monkeyballztv-signing/monkeyballztv-signing.properties")
+        val localProps = Properties().apply {
+            if (localSigningFile.exists()) localSigningFile.inputStream().use { load(it) }
+        }
+        val ksPath = (System.getenv("SIGNING_KEYSTORE_PATH") ?: localProps.getProperty("storeFile"))?.trim()
+        if (!ksPath.isNullOrBlank() && file(ksPath).exists()) {
             create("release") {
                 storeFile = file(ksPath)
-                storePassword = System.getenv("SIGNING_KEYSTORE_PASSWORD")
-                keyAlias = System.getenv("SIGNING_KEY_ALIAS")
-                keyPassword = System.getenv("SIGNING_KEY_PASSWORD")
+                storePassword = (System.getenv("SIGNING_KEYSTORE_PASSWORD") ?: localProps.getProperty("storePassword"))?.trim()
+                keyAlias = (System.getenv("SIGNING_KEY_ALIAS") ?: localProps.getProperty("keyAlias"))?.trim()
+                keyPassword = (System.getenv("SIGNING_KEY_PASSWORD") ?: localProps.getProperty("keyPassword"))?.trim()
             }
+            println("app-mobile: using persistent release keystore $ksPath")
         }
     }
 
@@ -55,6 +62,14 @@ android {
 
     kotlinOptions {
         jvmTarget = "17"
+    }
+}
+
+composeCompiler {
+    stabilityConfigurationFile = rootProject.layout.projectDirectory.file("compose_compiler_config.conf")
+    if (project.findProperty("composeCompilerReports") == "true") {
+        reportsDestination = layout.buildDirectory.dir("compose_compiler")
+        metricsDestination = layout.buildDirectory.dir("compose_compiler")
     }
 }
 

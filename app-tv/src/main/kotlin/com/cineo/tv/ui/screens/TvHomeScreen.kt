@@ -1,6 +1,5 @@
 package com.cineo.tv.ui.screens
 
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -41,7 +40,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -61,26 +59,18 @@ import com.cineo.tv.ui.theme.LocalTvPalette
 @Composable
 fun TvHomeScreen(
     snapshot: CineoSnapshot,
+    liteMode: Boolean = false,
     onOpenDetail: (VodItem) -> Unit,
     onPlayItem: (VodItem) -> Unit,
     onToggleWatchlist: (VodItem) -> Unit,
     onResumeProgress: (WatchProgress) -> Unit,
 ) {
     val palette = LocalTvPalette.current
-    val itemsById = remember(snapshot.items) { snapshot.items.associateBy { it.id } }
-    val hero = remember(snapshot.items) {
-        snapshot.items.maxByOrNull { it.rating ?: 0.0 }
-    }
-    val topMovies = remember(snapshot.items) {
-        snapshot.items
-            .filter { it.kind == MediaKind.MOVIE }
-            .sortedByDescending { it.rating ?: 0.0 }
-            .take(10)
-    }
-    val trendingSeries = remember(snapshot.items) {
-        snapshot.items
-            .filter { it.kind == MediaKind.SERIES }
-            .take(16)
+    val itemsById = snapshot.itemsById
+    val hero = snapshot.featured.firstOrNull()
+    val topMovies = snapshot.topMovies
+    val trendingSeries = remember(snapshot.series, liteMode) {
+        snapshot.series.take(if (liteMode) 10 else 16)
     }
 
     LazyColumn(
@@ -90,46 +80,45 @@ fun TvHomeScreen(
         contentPadding = PaddingValues(bottom = 48.dp),
         verticalArrangement = Arrangement.spacedBy(26.dp),
     ) {
-        // Full-bleed Widescreen Hero Spotlight
+        // Full-bleed Widescreen Hero Spotlight (simplified in Lite Mode for ultra-low-RAM TV boxes)
         if (hero != null) {
-            item {
+            item(contentType = "hero") {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(380.dp),
+                        .height(if (liteMode) 280.dp else 380.dp),
                 ) {
-                    TvArtwork(
-                        url = hero.backdropUrl ?: hero.posterUrl,
-                        title = hero.cleanTitle,
-                        accentHex = hero.accentHex,
-                        secondaryAccentHex = hero.secondaryAccentHex,
-                        decodeWidthPx = 800,
-                        decodeHeightPx = 450,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                    // Left & bottom cinematic gradients for 10-foot contrast
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.horizontalGradient(
-                                    colors = listOf(
-                                        palette.background,
-                                        palette.background.copy(alpha = 0.85f),
-                                        Color.Transparent,
+                    if (!liteMode) {
+                        TvArtwork(
+                            url = hero.backdropUrl ?: hero.posterUrl,
+                            title = hero.cleanTitle,
+                            accentHex = hero.accentHex,
+                            secondaryAccentHex = hero.secondaryAccentHex,
+                            decodeWidthPx = 720,
+                            decodeHeightPx = 405,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        // Single bottom-to-left scrim gradient instead of 2 full-screen blended boxes
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.horizontalGradient(
+                                        colors = listOf(
+                                            palette.background,
+                                            palette.background.copy(alpha = 0.82f),
+                                            palette.background.copy(alpha = 0.15f),
+                                        ),
                                     ),
                                 ),
-                            ),
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.verticalGradient(
-                                    colors = listOf(Color.Transparent, Color.Transparent, palette.background),
-                                ),
-                            ),
-                    )
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(palette.surface),
+                        )
+                    }
 
                     Column(
                         modifier = Modifier
@@ -259,7 +248,7 @@ fun TvHomeScreen(
                         horizontalArrangement = Arrangement.spacedBy(18.dp),
                     ) {
                         itemsIndexed(topMovies, key = { _, it -> it.id }, contentType = { _, _ -> "poster" }) { idx, item ->
-                            TvPosterCard(item = item, rank = idx + 1, onClick = { onOpenDetail(item) })
+                            TvPosterCard(item = item, rank = idx + 1, liteMode = liteMode, onClick = { onOpenDetail(item) })
                         }
                     }
                 }
@@ -282,7 +271,7 @@ fun TvHomeScreen(
                         horizontalArrangement = Arrangement.spacedBy(18.dp),
                     ) {
                         items(trendingSeries, key = { it.id }, contentType = { "poster" }) { item ->
-                            TvPosterCard(item = item, onClick = { onOpenDetail(item) })
+                            TvPosterCard(item = item, liteMode = liteMode, onClick = { onOpenDetail(item) })
                         }
                     }
                 }

@@ -1,6 +1,7 @@
 package com.cineo.core.player
 
 import android.app.Activity
+import android.app.ActivityManager
 import android.content.Context
 import android.os.Build
 import android.view.ViewGroup
@@ -67,11 +68,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -104,8 +107,8 @@ fun CineoPlayerScreen(
         request.sources.getOrNull(currentSourceIndex)?.streamUrl ?: request.streamUrl
     }
 
-    val player = remember(context) {
-        buildExoPlayer(context)
+    val player = remember(context, isTv) {
+        buildExoPlayer(context, isTv)
     }
 
     var isPlaying by remember { mutableStateOf(true) }
@@ -238,13 +241,13 @@ fun CineoPlayerScreen(
         }
     }
 
-    // Track playback position & auto-save every 5 seconds
+    // Track playback position & auto-save every 10 seconds while actively playing (immediate save on exit/end)
     LaunchedEffect(player) {
         var tick = 0
         while (true) {
             positionMs = player.currentPosition.coerceAtLeast(0L)
             durationMs = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
-            if (tick % 5 == 0 && durationMs > 0L && positionMs > 3_000L) {
+            if (tick % 10 == 0 && player.isPlaying && durationMs > 0L && positionMs > 3_000L) {
                 onProgressUpdate(
                     WatchProgress(
                         mediaKey = request.mediaKey,
@@ -575,7 +578,26 @@ fun CineoPlayerScreen(
 }
 
 @OptIn(UnstableApi::class)
-private fun buildExoPlayer(context: Context): ExoPlayer {
+private fun buildExoPlayer(context: Context, isTv: Boolean): ExoPlayer {
+    val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+    val lowRam = isTv || (am?.isLowRamDevice == true)
+
+    val loadControl = DefaultLoadControl.Builder()
+        .setBufferDurationsMs(
+            if (lowRam) 15_000 else 20_000, // minBufferMs
+            if (lowRam) 30_000 else 45_000, // maxBufferMs
+            1_500,                          // bufferForPlaybackMs (fast start)
+            if (lowRam) 3_000 else 3_500,   // bufferForPlaybackAfterRebufferMs
+        )
+        .setTargetBufferBytes(if (lowRam) 24 * 1024 * 1024 else 48 * 1024 * 1024)
+        .setPrioritizeTimeOverSizeThresholds(false)
+        .build()
+
+    val audioAttributes = AudioAttributes.Builder()
+        .setUsage(C.USAGE_MEDIA)
+        .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+        .build()
+
     val cookieStore = java.util.concurrent.ConcurrentHashMap<String, List<okhttp3.Cookie>>()
     val okHttp = OkHttpClient.Builder()
         .cookieJar(
@@ -597,6 +619,9 @@ private fun buildExoPlayer(context: Context): ExoPlayer {
     val renderersFactory = DefaultRenderersFactory(context)
         .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
     return ExoPlayer.Builder(context, renderersFactory)
+        .setLoadControl(loadControl)
+        .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
+        .setWakeMode(C.WAKE_MODE_NETWORK)
         .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
         .build()
 }
