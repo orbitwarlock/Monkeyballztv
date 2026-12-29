@@ -30,8 +30,10 @@ import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -50,13 +52,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import com.cineo.core.data.CineoRepository
 import com.cineo.core.data.CineoSnapshot
 import com.cineo.core.model.AppSettings
 import com.cineo.core.model.CineoThemeId
+import com.cineo.core.model.LanguagePreference
 import com.cineo.core.model.TraktDeviceCode
-import com.cineo.core.model.PlaylistAccount
 import com.cineo.mobile.ui.theme.LocalCineoPalette
 import com.cineo.mobile.ui.theme.paletteFor
 import kotlinx.coroutines.launch
@@ -76,7 +77,6 @@ fun MobileSettingsScreen(
     var showImportJson by remember { mutableStateOf(false) }
     var traktDeviceCode by remember { mutableStateOf<TraktDeviceCode?>(null) }
     var feedback by remember { mutableStateOf<String?>(null) }
-    var pendingRemove by remember { mutableStateOf<PlaylistAccount?>(null) }
 
     var tmdbKey by remember(settings.tmdbApiKey) { mutableStateOf(settings.tmdbApiKey) }
     var omdbKey by remember(settings.omdbApiKey) { mutableStateOf(settings.omdbApiKey) }
@@ -97,9 +97,69 @@ fun MobileSettingsScreen(
                 }
                 Text("Settings, Metadata & Sync", color = palette.textPrimary, fontSize = 20.sp, fontWeight = FontWeight.Black)
             }
-            feedback?.let { msg ->
-                Surface(color = palette.accent.copy(alpha = 0.16f), shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
-                    Text(msg, color = palette.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(10.dp))
+            if (snapshot.isSyncing) {
+                Surface(
+                    color = palette.accent.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(
+                                color = palette.accent,
+                                strokeWidth = 2.5.dp,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                text = snapshot.syncStage ?: "Syncing playlist...",
+                                color = palette.textPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        LinearProgressIndicator(
+                            color = palette.accent,
+                            trackColor = palette.surfaceElevated,
+                            modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(50)),
+                        )
+                        if (snapshot.syncCount > 0) {
+                            Text(
+                                text = "${snapshot.syncCount} titles saved to device so far",
+                                color = palette.textSecondary,
+                                fontSize = 11.sp,
+                            )
+                        }
+                    }
+                }
+            } else {
+                val errorText = snapshot.syncError
+                val statusBanner = feedback ?: snapshot.statusMessage
+                if (!statusBanner.isNullOrBlank()) {
+                    val isError = errorText != null && statusBanner == errorText ||
+                        statusBanner.contains("failed", ignoreCase = true) ||
+                        statusBanner.contains("error", ignoreCase = true) ||
+                        statusBanner.contains("OOM", ignoreCase = true) ||
+                        statusBanner.contains("HTTP ", ignoreCase = true)
+                    val tint = if (isError) Color(0xFFEF4444) else palette.accent
+                    Surface(
+                        color = tint.copy(alpha = 0.15f),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(0.8.dp, tint.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = statusBanner,
+                            color = tint,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(12.dp),
+                        )
+                    }
                 }
             }
         }
@@ -143,6 +203,41 @@ fun MobileSettingsScreen(
             }
         }
 
+        // Language Priority
+        item {
+            SettingsCard("Language Priority", Icons.Rounded.AutoAwesome) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LanguagePreference.entries.forEach { pref ->
+                        val selected = settings.languagePreference == pref
+                        Surface(
+                            color = if (selected) palette.accent.copy(alpha = 0.15f) else palette.surfaceElevated,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(if (selected) 1.5.dp else 0.5.dp, if (selected) palette.accent else palette.border),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    scope.launch {
+                                        repository.setLanguagePreference(pref)
+                                        feedback = "Language priority: ${pref.displayName}"
+                                    }
+                                },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(pref.displayName, color = palette.textPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                    Text(pref.subtitle, color = palette.textSecondary, fontSize = 11.sp)
+                                }
+                                if (selected) Text("Active", color = palette.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Xtream Codes IPTV Playlists
         item {
             SettingsCard("Xtream Codes Playlists (VOD Only)", Icons.Rounded.Refresh) {
@@ -157,12 +252,6 @@ fun MobileSettingsScreen(
                                 Column(Modifier.weight(1f)) {
                                     Text(pl.name, color = palette.textPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                                     Text("${pl.movieCount} Movies • ${pl.seriesCount} Series • ${pl.status}", color = palette.textSecondary, fontSize = 11.sp)
-                                    if (pl.movieSyncWarning.isNotBlank()) {
-                                        Text("Movie sync: ${pl.movieSyncWarning}", color = Color(0xFFF59E0B), fontSize = 11.sp)
-                                    }
-                                    if (pl.seriesSyncWarning.isNotBlank()) {
-                                        Text("Series sync: ${pl.seriesSyncWarning}", color = Color(0xFFF59E0B), fontSize = 11.sp)
-                                    }
                                 }
                                 IconButton(onClick = {
                                     scope.launch {
@@ -172,26 +261,40 @@ fun MobileSettingsScreen(
                                 }) {
                                     Icon(Icons.Rounded.Refresh, "Refresh", tint = palette.accent)
                                 }
-                                IconButton(onClick = { pendingRemove = pl }) {
-                                    Icon(Icons.Rounded.Delete, if (pl.isDemo) "Delete demo catalog" else "Delete playlist", tint = Color(0xFFEF4444))
+                                IconButton(onClick = { scope.launch { repository.removePlaylist(pl.id) } }) {
+                                    Icon(Icons.Rounded.Delete, "Delete", tint = Color(0xFFEF4444))
                                 }
                             }
                         }
                     }
-                    if (settings.demoCatalogDisabled && snapshot.playlists.none { it.isDemo }) {
-                        Text("Demo catalog is disabled and won't return automatically.", color = palette.textSecondary, fontSize = 11.sp)
-                        Button(onClick = { scope.launch { repository.restoreDemoCatalog(); feedback = "Demo catalog restored" } },
-                            colors = ButtonDefaults.buttonColors(containerColor = palette.surfaceElevated),
-                            modifier = Modifier.fillMaxWidth()) { Text("Restore Demo Catalog", color = palette.textPrimary) }
+                    if (snapshot.playlists.none { it.isDemo }) {
+                        TextButton(
+                            onClick = {
+                                scope.launch {
+                                    repository.restoreDemoCatalog()
+                                    feedback = "Demo catalog restored"
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Restore Demo Catalog", color = palette.textSecondary)
+                        }
                     }
                     Button(
                         onClick = { showAddPlaylist = true },
+                        enabled = !snapshot.isSyncing,
                         colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Icon(Icons.Rounded.Add, null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Add Xtream Login")
+                        if (snapshot.isSyncing) {
+                            CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(snapshot.syncStage ?: "Syncing...")
+                        } else {
+                            Icon(Icons.Rounded.Add, null)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Add Xtream Login")
+                        }
                     }
                 }
             }
@@ -272,7 +375,6 @@ fun MobileSettingsScreen(
                         value = traktSecret,
                         onValueChange = { traktSecret = it },
                         label = { Text("Trakt Client Secret") },
-                        visualTransformation = PasswordVisualTransformation(),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -316,23 +418,6 @@ fun MobileSettingsScreen(
         }
     }
 
-    pendingRemove?.let { playlist ->
-        AlertDialog(
-            onDismissRequest = { pendingRemove = null },
-            title = { Text(if (playlist.isDemo) "Remove demo catalog?" else "Remove ${playlist.name}?") },
-            text = { Text(if (playlist.isDemo)
-                "This removes demo movies, shows, episodes and their local progress. The demo will stay deleted on restart; you can restore it from Settings. Your Xtream playlists won't be affected."
-                else "This deletes this playlist's local catalog and progress. Other playlists won't be affected.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    pendingRemove = null
-                    scope.launch { repository.removePlaylist(playlist.id); feedback = "Removed ${playlist.name}" }
-                }) { Text("Delete", color = Color(0xFFEF4444)) }
-            },
-            dismissButton = { TextButton(onClick = { pendingRemove = null }) { Text("Cancel") } },
-        )
-    }
-
     if (showAddPlaylist) {
         var name by remember { mutableStateOf("") }
         var server by remember { mutableStateOf("") }
@@ -346,20 +431,17 @@ fun MobileSettingsScreen(
                     OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Playlist Name") }, singleLine = true)
                     OutlinedTextField(value = server, onValueChange = { server = it }, label = { Text("Server URL (http://host:port)") }, singleLine = true)
                     OutlinedTextField(value = user, onValueChange = { user = it }, label = { Text("Username") }, singleLine = true)
-                    OutlinedTextField(value = pass, onValueChange = { pass = it }, label = { Text("Password") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
+                    OutlinedTextField(value = pass, onValueChange = { pass = it }, label = { Text("Password") }, singleLine = true)
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
                     showAddPlaylist = false
+                    feedback = null
                     scope.launch {
                         val res = repository.addOrSyncPlaylist(name, server, user, pass)
                         feedback = res.fold(
-                            onSuccess = {
-                                "Synced ${it.movieCount} movies & ${it.seriesCount} series" +
-                                    listOf(it.movieSyncWarning, it.seriesSyncWarning).filter { warning -> warning.isNotBlank() }
-                                        .joinToString(" • ", prefix = if (it.movieSyncWarning.isNotBlank() || it.seriesSyncWarning.isNotBlank()) " • " else "")
-                            },
+                            onSuccess = { "Synced ${it.movieCount} movies & ${it.seriesCount} series from ${it.name}" },
                             onFailure = { it.message ?: "Login failed" },
                         )
                     }

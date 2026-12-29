@@ -11,6 +11,15 @@ enum class CineoThemeId(val displayName: String, val subtitle: String, val isDar
 }
 
 @Serializable
+enum class LanguagePreference(val displayName: String, val subtitle: String, val order: List<String>, val filterOnly: Boolean = false) {
+    EN_THEN_ES("English → Spanish", "Show English first, then Spanish", listOf("EN", "ES"), false),
+    ES_THEN_EN("Spanish → English", "Show Spanish first, then English", listOf("ES", "EN"), false),
+    EN_ONLY("English Only", "Hide non-English releases", listOf("EN"), true),
+    ES_ONLY("Spanish Only", "Hide non-Spanish releases", listOf("ES"), true),
+    ALL("All Languages", "No language filtering or reordering", emptyList(), false),
+}
+
+@Serializable
 enum class MediaKind { MOVIE, SERIES }
 
 @Serializable
@@ -28,7 +37,6 @@ data class PlaylistAccount(
     val movieCount: Int = 0,
     val seriesCount: Int = 0,
     val lastSyncedAt: Long = 0L,
-    // A provider can expose series but fail or block its movie endpoint.
     val movieSyncWarning: String = "",
     val seriesSyncWarning: String = "",
 )
@@ -50,6 +58,8 @@ data class VodSourceOption(
     val containerExtension: String,
     val streamUrl: String,
     val qualityLabel: String = "HD",
+    val languageCode: String = "OTHER",
+    val rawTitle: String = "",
 )
 
 @Serializable
@@ -76,12 +86,14 @@ data class VodItem(
     val contentRating: String = "",
     val trailerUrl: String? = null,
     val qualityTag: String = "",
+    val languageCode: String = "OTHER",
     val containerExtension: String = "mp4",
     val streamUrl: String = "",
     val addedAt: Long = 0L,
     val isNew: Boolean = false,
     val seasonCount: Int = 0,
     val metadataSource: String = "Xtream",
+    val sourceCount: Int = 1,
     val alternateSources: List<VodSourceOption> = emptyList(),
     val accentHex: Long = 0xFF1E3A8A,
     val secondaryAccentHex: Long = 0xFF312E81,
@@ -112,7 +124,7 @@ data class VodEpisode(
 
 @Serializable
 data class WatchProgress(
-    val mediaKey: String, // movie mergeKey or "$seriesMergeKey:S$s:E$e"
+    val mediaKey: String,
     val itemId: String,
     val episodeId: String? = null,
     val kind: MediaKind,
@@ -142,7 +154,7 @@ data class WatchProgress(
 @Serializable
 data class MetadataEnrichment(
     val mergeKey: String,
-    val source: String, // "TMDB", "TVMaze", "iTunes", "OMDb", "Xtream"
+    val source: String,
     val title: String? = null,
     val overview: String? = null,
     val posterUrl: String? = null,
@@ -161,7 +173,7 @@ data class MetadataEnrichment(
 @Serializable
 data class AppSettings(
     val themeId: CineoThemeId = CineoThemeId.DARK_CINEMA,
-    val activePlaylistId: String? = null, // null = All Playlists
+    val activePlaylistId: String? = null,
     val demoCatalogDisabled: Boolean = false,
     val enableTvMazeEnrichment: Boolean = true,
     val enableItunesEnrichment: Boolean = true,
@@ -175,7 +187,8 @@ data class AppSettings(
     val autoPlayNextEpisode: Boolean = true,
     val preferHardwareDecoder: Boolean = true,
     val preferredSubtitleLang: String = "en",
-    val lastSyncMessage: String = "Local catalog ready",
+    val languagePreference: LanguagePreference = LanguagePreference.EN_THEN_ES,
+    val lastSyncMessage: String = "Monkeyballz TV demo catalog ready",
     val lastSyncedAt: Long = 0L,
 )
 

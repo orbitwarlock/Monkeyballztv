@@ -88,7 +88,7 @@ fun MobileDetailScreen(
         episodes.filter { it.seasonNumber == selectedSeason }
     }
     val resumeEp = remember(episodes) {
-        episodes.firstOrNull { it.progress?.completed == false } ?: episodes.firstOrNull()
+        episodes.firstOrNull { it.progress != null && !it.progress!!.completed } ?: episodes.firstOrNull()
     }
 
     LazyColumn(
@@ -97,12 +97,12 @@ fun MobileDetailScreen(
             .background(palette.background),
         contentPadding = PaddingValues(bottom = 48.dp),
     ) {
-        // Backdrop Hero
+        // Backdrop Hero — framed with TopCenter alignment below the status bar so artwork isn't cropped off
         item {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(290.dp),
+                    .height(310.dp),
             ) {
                 CinematicArtwork(
                     url = item.backdropUrl ?: item.posterUrl,
@@ -110,6 +110,7 @@ fun MobileDetailScreen(
                     accentHex = item.accentHex,
                     secondaryAccentHex = item.secondaryAccentHex,
                     showTypographyFallback = false,
+                    imageAlignment = Alignment.TopCenter,
                     modifier = Modifier.fillMaxSize(),
                 )
                 Box(
@@ -117,7 +118,7 @@ fun MobileDetailScreen(
                         .fillMaxSize()
                         .background(
                             Brush.verticalGradient(
-                                colors = listOf(Color(0x55000000), Color.Transparent, palette.background),
+                                colors = listOf(Color(0x66000000), Color.Transparent, palette.background),
                             ),
                         ),
                 )
@@ -125,9 +126,9 @@ fun MobileDetailScreen(
                     onClick = onBack,
                     modifier = Modifier
                         .padding(16.dp)
-                        .size(38.dp)
+                        .size(40.dp)
                         .clip(CircleShape)
-                        .background(Color(0x77000000))
+                        .background(Color(0x99000000))
                         .align(Alignment.TopStart),
                 ) {
                     Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = Color.White)
@@ -170,6 +171,7 @@ fun MobileDetailScreen(
                 }
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (item.languageCode != "OTHER") MetaPill(item.languageCode, palette.accent.copy(alpha = 0.22f), palette.accent)
                     if (item.qualityTag.isNotBlank()) MetaPill(item.qualityTag, palette.accent.copy(alpha = 0.2f), palette.accent)
                     MetaPill("Playlist: ${item.playlistName}", palette.accentGlow.copy(alpha = 0.18f), palette.accentGlow)
                     MetaPill(item.metadataSource, palette.surfaceElevated, palette.textSecondary)
@@ -265,8 +267,9 @@ fun MobileDetailScreen(
                         ) {
                             Icon(Icons.Rounded.SwapHoriz, null, tint = palette.textPrimary, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
+                            val srcCount = maxOf(item.sourceCount, item.alternateSources.size, 1)
                             Text(
-                                "${item.alternateSources.size.coerceAtLeast(1)} Source(s)",
+                                text = if (srcCount > 1) "$srcCount Qualities / Languages" else "Quality",
                                 color = palette.textPrimary,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -398,11 +401,22 @@ fun MobileDetailScreen(
     if (showSourcesDialog) {
         AlertDialog(
             onDismissRequest = { showSourcesDialog = false },
-            title = { Text("Select Stream Source") },
+            title = { Text("Choose Quality & Language") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     val opts = item.alternateSources.ifEmpty {
-                        listOf(VodSourceOption(item.playlistId, item.playlistName, item.remoteId, item.containerExtension, item.streamUrl, item.qualityTag.ifBlank { "HD" }))
+                        listOf(
+                            VodSourceOption(
+                                playlistId = item.playlistId,
+                                playlistName = item.playlistName,
+                                streamId = item.remoteId,
+                                containerExtension = item.containerExtension,
+                                streamUrl = item.streamUrl,
+                                qualityLabel = item.qualityTag.ifBlank { "HD" },
+                                languageCode = item.languageCode,
+                                rawTitle = item.rawTitle,
+                            ),
+                        )
                     }
                     opts.forEach { opt ->
                         Surface(
@@ -416,9 +430,27 @@ fun MobileDetailScreen(
                                     onPlayMovie(item, opt)
                                 },
                         ) {
-                            Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text(opt.playlistName, color = palette.textPrimary, fontWeight = FontWeight.SemiBold)
-                                Text(opt.qualityLabel, color = palette.accent, fontWeight = FontWeight.Bold)
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    val label = buildList {
+                                        if (opt.languageCode != "OTHER") add(opt.languageCode)
+                                        add(opt.qualityLabel)
+                                        add(opt.containerExtension.uppercase())
+                                    }.joinToString(" • ")
+                                    Text(label, color = palette.accent, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                    Text(
+                                        text = opt.rawTitle.ifBlank { opt.playlistName },
+                                        color = palette.textSecondary,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Text(opt.playlistName, color = palette.textSecondary, fontSize = 11.sp)
                             }
                         }
                     }

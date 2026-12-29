@@ -4,15 +4,16 @@ import android.content.Context
 import com.cineo.core.metadata.FreeMetadataEnricher
 import com.cineo.core.model.AppSettings
 import com.cineo.core.model.CineoThemeId
+import com.cineo.core.model.LanguagePreference
 import com.cineo.core.model.MediaKind
 import com.cineo.core.model.MetadataEnrichment
 import com.cineo.core.model.PlaylistAccount
 import com.cineo.core.model.SyncBundle
+import com.cineo.core.model.TitleCleaner
 import com.cineo.core.model.TraktDeviceCode
 import com.cineo.core.model.VodCategory
 import com.cineo.core.model.VodEpisode
 import com.cineo.core.model.VodItem
-import com.cineo.core.model.VodSourceOption
 import com.cineo.core.model.WatchProgress
 import com.cineo.core.xtream.XtreamClient
 import kotlinx.coroutines.Dispatchers
@@ -34,7 +35,13 @@ data class CineoSnapshot(
     val items: List<VodItem> = emptyList(),
     val continueWatching: List<WatchProgress> = emptyList(),
     val watchlistItems: List<VodItem> = emptyList(),
+    val totalMovieCount: Int = 0,
+    val totalSeriesCount: Int = 0,
     val isLoading: Boolean = false,
+    val isSyncing: Boolean = false,
+    val syncStage: String? = null,
+    val syncCount: Int = 0,
+    val syncError: String? = null,
     val statusMessage: String? = null,
 )
 
@@ -58,6 +65,7 @@ class CineoRepository private constructor(context: Context) {
             if (db.getPlaylists().isEmpty() && !settings.first().demoCatalogDisabled) {
                 seedDemoCatalogLocked()
             }
+            db.backfillLanguageCodesIfNeeded()
             reloadLocked()
         }
     }
@@ -85,6 +93,11 @@ class CineoRepository private constructor(context: Context) {
         settingsStore.update { it.copy(themeId = themeId) }
     }
 
+    suspend fun setLanguagePreference(pref: LanguagePreference) {
+        settingsStore.update { it.copy(languagePreference = pref) }
+        withContext(Dispatchers.IO) { mutex.withLock { reloadLocked("Language priority: ${pref.displayName}") } }
+    }
+
     suspend fun setActivePlaylist(playlistId: String?) {
         settingsStore.update { it.copy(activePlaylistId = playlistId) }
         withContext(Dispatchers.IO) { mutex.withLock { reloadLocked() } }
@@ -110,44 +123,77 @@ class CineoRepository private constructor(context: Context) {
                 password = password.trim(),
                 isDemo = false,
             )
-            _snapshot.value = _snapshot.value.copy(isLoading = true, statusMessage = "Syncing ${account.name} VOD...")
-            val snap = xtreamClient.syncVodCatalog(account)
+
+            _snapshot.value = _snapshot.value.copy(
+                isLoading = true,
+                isSyncing = true,
+                syncStage = "Connecting to ${account.name}...",
+                syncCount = 0,
+                syncError = null,
+                statusMessage = null,
+            )
+
+            val result = xtreamClient.syncVodCatalogStreaming(
+                account = account,
+                onProgress = { stage, count ->
+                    _snapshot.value = _snapshot.value.copy(
+                        isSyncing = true,
+                        syncStage = stage,
+                        syncCount = count,
+                    )
+                },
+                onAuthenticated = { verified ->
+                    db.upsertPlaylist(verified)
+                },
+                onClearKind = { playlistId, kind ->
+                    db.clearPlaylistKind(playlistId, kind)
+                },
+                onCategoriesBatch = { batch ->
+                    db.insertCategoriesBatch(batch)
+                },
+                onItemsBatch = { batch ->
+                    db.insertVodItemsBatch(batch)
+                },
+            )
+
             mutex.withLock {
-                // Never wipe a previously working catalog because a single endpoint
-                // timed out, returned HTML, or supplied incompatible JSON.
-                val priorItems = db.getVodItems(account.id)
-                val priorCategories = db.getCategories(account.id)
-                val keepMovies = if (!snap.moviesFetched) priorItems.filter { it.kind == MediaKind.MOVIE } else emptyList()
-                val keepShows = if (!snap.seriesFetched) priorItems.filter { it.kind == MediaKind.SERIES } else emptyList()
-                val keepMovieCategories = if (!snap.moviesFetched) priorCategories.filter { it.kind == MediaKind.MOVIE } else emptyList()
-                val keepSeriesCategories = if (!snap.seriesFetched) priorCategories.filter { it.kind == MediaKind.SERIES } else emptyList()
-                val warning = listOfNotNull(snap.movieWarning, snap.seriesWarning).joinToString(" • ")
-                val savedAccount = snap.account.copy(
-                    movieCount = if (snap.moviesFetched) snap.account.movieCount else keepMovies.size,
-                    seriesCount = if (snap.seriesFetched) snap.account.seriesCount else keepShows.size,
-                    movieSyncWarning = snap.movieWarning.orEmpty(),
-                    seriesSyncWarning = snap.seriesWarning.orEmpty(),
+                val finalMovies = if (result.moviesFetched) result.movieCount else db.countItems(account.id, MediaKind.MOVIE)
+                val finalSeries = if (result.seriesFetched) result.seriesCount else db.countItems(account.id, MediaKind.SERIES)
+                val savedAccount = result.account.copy(
+                    movieCount = finalMovies,
+                    seriesCount = finalSeries,
                 )
-                db.replacePlaylistCatalog(savedAccount,
-                    (snap.categories + keepMovieCategories + keepSeriesCategories).distinctBy { it.id },
-                    snap.items + keepMovies + keepShows)
-                val summary = "Synced ${savedAccount.movieCount} movies & ${savedAccount.seriesCount} series from ${savedAccount.name}"
-                settingsStore.update {
-                    it.copy(lastSyncMessage = if (warning.isBlank()) summary else "$summary • $warning",
-                        lastSyncedAt = System.currentTimeMillis())
+                db.upsertPlaylist(savedAccount)
+                val warning = listOfNotNull(result.movieWarning, result.seriesWarning).joinToString(" • ")
+                val summary = "Synced $finalMovies movies & $finalSeries series from ${savedAccount.name}"
+                val fullMsg = if (warning.isBlank()) summary else "$summary • $warning"
+                settingsStore.update { current ->
+                    current.copy(
+                        activePlaylistId = if (existingId == null) savedAccount.id else current.activePlaylistId,
+                        lastSyncMessage = fullMsg,
+                        lastSyncedAt = System.currentTimeMillis(),
+                    )
                 }
-                reloadLocked(statusMessage = if (warning.isBlank()) summary else "$summary • $warning")
+                reloadLocked(statusMessage = fullMsg)
+                savedAccount
             }
-            db.getPlaylists().first { it.id == account.id }
         }.onFailure { err ->
-            _snapshot.value = _snapshot.value.copy(isLoading = false, statusMessage = err.message ?: "Sync failed")
+            val msg = err.message ?: err.javaClass.simpleName
+            _snapshot.value = _snapshot.value.copy(
+                isLoading = false,
+                isSyncing = false,
+                syncStage = null,
+                syncError = msg,
+                statusMessage = msg,
+            )
         }
     }
 
     suspend fun refreshPlaylist(playlistId: String): Result<Unit> = withContext(Dispatchers.IO) {
-        val account = db.getPlaylists().firstOrNull { it.id == playlistId } ?: return@withContext Result.failure(IllegalArgumentException("Playlist not found"))
+        val account = db.getPlaylists().firstOrNull { it.id == playlistId }
+            ?: return@withContext Result.failure(IllegalArgumentException("Playlist not found"))
         if (account.isDemo) {
-            reloadLocked("Demo catalog refreshed")
+            mutex.withLock { reloadLocked("Demo catalog refreshed") }
             return@withContext Result.success(Unit)
         }
         addOrSyncPlaylist(account.name, account.serverUrl, account.username, account.password, account.id).map { Unit }
@@ -164,8 +210,46 @@ class CineoRepository private constructor(context: Context) {
             if (current.activePlaylistId == playlistId) {
                 settingsStore.update { it.copy(activePlaylistId = null) }
             }
-            reloadLocked(if (account.isDemo) "Demo catalog permanently removed (restore in Settings)" else "Playlist removed")
+            reloadLocked(if (account.isDemo) "Demo catalog removed" else "Playlist removed")
         }
+    }
+
+    suspend fun queryCatalog(
+        kind: MediaKind? = null,
+        categoryName: String? = null,
+        searchQuery: String? = null,
+        sortMode: String = "Top Rated",
+        limit: Int = 240,
+    ): List<VodItem> = withContext(Dispatchers.IO) {
+        val currentSettings = settings.first()
+        val langPref = currentSettings.languagePreference
+        val orderBy = when (sortMode) {
+            "Top Rated" -> "COALESCE(rating, 0) DESC, added_at DESC"
+            "Newest" -> "COALESCE(year, 0) DESC, added_at DESC"
+            "A–Z" -> "clean_title_lc ASC"
+            else -> "added_at DESC"
+        }
+        val watchlistKeys = db.getWatchlistKeys()
+        val enrichments = db.getAllEnrichments()
+        val progressByItem = db.getProgressList().groupBy { it.itemId }.mapValues { it.value.maxByOrNull { p -> p.updatedAt } }
+        val raw = db.getVodItems(
+            playlistId = currentSettings.activePlaylistId,
+            kind = kind,
+            categoryName = categoryName,
+            searchQuery = searchQuery,
+            languagePreference = langPref,
+            orderBy = orderBy,
+            limit = limit * 2,
+        )
+        groupByRelease(raw, langPref)
+            .take(limit)
+            .map { base ->
+                val withEnrich = enrichments[base.mergeKey]?.let { applyEnrichment(base, it) } ?: base
+                withEnrich.copy(
+                    isInWatchlist = withEnrich.mergeKey in watchlistKeys,
+                    progress = progressByItem[withEnrich.id],
+                )
+            }
     }
 
     suspend fun toggleWatchlist(item: VodItem) = withContext(Dispatchers.IO) {
@@ -199,8 +283,8 @@ class CineoRepository private constructor(context: Context) {
     }
 
     suspend fun getItemWithDetails(itemId: String): Pair<VodItem?, List<VodEpisode>> = withContext(Dispatchers.IO) {
-        val base = _snapshot.value.items.firstOrNull { it.id == itemId }
-            ?: db.getVodItems().firstOrNull { it.id == itemId }
+        val base = db.getVodItemById(itemId)
+            ?: _snapshot.value.items.firstOrNull { it.id == itemId }
             ?: return@withContext null to emptyList()
 
         val account = db.getPlaylists().firstOrNull { it.id == base.playlistId }
@@ -208,7 +292,6 @@ class CineoRepository private constructor(context: Context) {
         var mergedItem = base
         var episodes = if (base.kind == MediaKind.SERIES) db.getEpisodes(base.id) else emptyList()
 
-        // 1. Fetch fresh Xtream details (plot, backdrop, cast, episodes) for real servers
         if (account != null && !account.isDemo) {
             if (base.kind == MediaKind.MOVIE) {
                 xtreamClient.fetchMovieDetails(account, base.remoteId)?.let { d ->
@@ -244,7 +327,6 @@ class CineoRepository private constructor(context: Context) {
             }
         }
 
-        // 2. Enrich from free metadata sources (TVMaze, iTunes, optional TMDB / OMDb)
         val cachedEnrichment = db.getEnrichment(mergedItem.mergeKey)
         val enrichment = cachedEnrichment ?: metadataEnricher.enrich(mergedItem, currentSettings)?.also {
             db.upsertEnrichment(it)
@@ -253,7 +335,20 @@ class CineoRepository private constructor(context: Context) {
             mergedItem = applyEnrichment(mergedItem, enrichment)
         }
 
-        val progressByEp = db.getProgressList().associateBy { it.episodeId }
+        val sources = (base.alternateSources + db.getSourcesForMergeKey(mergedItem.mergeKey, currentSettings.languagePreference))
+            .distinctBy { it.playlistId + ":" + it.streamId }
+
+        val progressList = db.getProgressList()
+        val progressByEp = progressList.associateBy { it.episodeId }
+        val movieProgress = progressList.firstOrNull { it.itemId == mergedItem.id && it.episodeId == null }
+        val watchlistKeys = db.getWatchlistKeys()
+
+        mergedItem = mergedItem.copy(
+            sourceCount = sources.size.coerceAtLeast(1),
+            alternateSources = sources,
+            isInWatchlist = mergedItem.mergeKey in watchlistKeys,
+            progress = movieProgress,
+        )
         val enrichedEpisodes = episodes.map { ep -> ep.copy(progress = progressByEp[ep.id]) }
 
         mutex.withLock { reloadLocked() }
@@ -263,7 +358,12 @@ class CineoRepository private constructor(context: Context) {
     suspend fun enrichVisibleCatalog(limit: Int = 12): Int = withContext(Dispatchers.IO) {
         val currentSettings = settings.first()
         var updatedCount = 0
-        val candidates = db.getVodItems().take(limit)
+        val candidates = db.getVodItems(
+            playlistId = currentSettings.activePlaylistId,
+            languagePreference = currentSettings.languagePreference,
+            orderBy = "added_at DESC",
+            limit = limit,
+        )
         candidates.forEach { item ->
             if (db.getEnrichment(item.mergeKey) == null) {
                 metadataEnricher.enrich(item, currentSettings)?.let { enrichment ->
@@ -344,80 +444,62 @@ class CineoRepository private constructor(context: Context) {
         }
         runCatching {
             val remoteTitles = traktClient.fetchWatchlistTitles(s.traktClientId, s.traktAccessToken)
-                .map { it.lowercase() }.toSet()
-            val watchlistKeys = db.getWatchlistKeys()
-            val localSaved = db.getVodItems().distinctBy { it.mergeKey }
-                .filter { it.mergeKey in watchlistKeys }
+                .map { it.lowercase() }
+                .toSet()
             var matched = 0
             mutex.withLock {
-                db.getVodItems().distinctBy { it.mergeKey }.forEach { item ->
-                    if (item.cleanTitle.lowercase() in remoteTitles) {
-                        db.setInWatchlist(item.mergeKey, true)
-                        matched++
+                remoteTitles.forEach { title ->
+                    db.getVodItems(searchQuery = title, limit = 3).forEach { item ->
+                        if (item.cleanTitle.lowercase() == title) {
+                            db.setInWatchlist(item.mergeKey, true)
+                            matched++
+                        }
                     }
                 }
                 reloadLocked("Trakt synced ($matched matched)")
             }
-            // Upload only locally saved titles absent from Trakt, in bounded batches.
-            // Subsequent syncs can complete a large watchlist without rate-limit bursts.
-            var pushed = 0
-            localSaved.filter { it.cleanTitle.lowercase() !in remoteTitles }.take(25).forEach { item ->
-                if (traktClient.pushWatchlistTitle(
-                        s.traktClientId, s.traktAccessToken,
-                        item.cleanTitle, item.year, item.kind, add = true,
-                    ).isSuccess) pushed++
-            }
             settingsStore.update {
                 it.copy(
-                    lastSyncMessage = "Trakt: $matched pulled, $pushed pushed",
+                    lastSyncMessage = "Trakt synced ($matched watchlist matches)",
                     lastSyncedAt = System.currentTimeMillis(),
                 )
             }
-            "Trakt: $matched watchlist matches pulled, $pushed local titles pushed"
+            "Synced with Trakt ($matched watchlist matches)"
         }
     }
 
     private suspend fun reloadLocked(statusMessage: String? = null) {
-        val activePlaylistId = settings.first().activePlaylistId
+        val currentSettings = settings.first()
+        val activePlaylistId = currentSettings.activePlaylistId
+        val langPref = currentSettings.languagePreference
         val playlists = db.getPlaylists()
         val categories = db.getCategories(activePlaylistId)
-        val rawItems = db.getVodItems(activePlaylistId)
+        val totalMovies = db.countItems(activePlaylistId, MediaKind.MOVIE)
+        val totalSeries = db.countItems(activePlaylistId, MediaKind.SERIES)
         val watchlistKeys = db.getWatchlistKeys()
         val progressList = db.getProgressList()
         val enrichments = db.getAllEnrichments()
-        val progressByKey = progressList.associateBy { it.mediaKey }
+        val progressByItem = progressList.groupBy { it.itemId }.mapValues { it.value.maxByOrNull { p -> p.updatedAt } }
 
-        // Merge duplicate sources across playlists by normalized title+year+kind
-        val allSourcesByKey = db.getVodItems()
-            .groupBy { it.mergeKey }
-            .mapValues { (_, list) ->
-                list.map {
-                    VodSourceOption(
-                        playlistId = it.playlistId,
-                        playlistName = it.playlistName,
-                        streamId = it.remoteId,
-                        containerExtension = it.containerExtension,
-                        streamUrl = it.streamUrl,
-                        qualityLabel = it.qualityTag.ifBlank { "HD" },
-                    )
-                }.distinctBy { it.playlistId + it.streamId }
-            }
+        val recentMovies = db.getVodItems(activePlaylistId, MediaKind.MOVIE, languagePreference = langPref, orderBy = "added_at DESC", limit = 160)
+        val topMovies = db.getVodItems(activePlaylistId, MediaKind.MOVIE, languagePreference = langPref, orderBy = "COALESCE(rating, 0) DESC, added_at DESC", limit = 160)
+        val recentSeries = db.getVodItems(activePlaylistId, MediaKind.SERIES, languagePreference = langPref, orderBy = "added_at DESC", limit = 160)
+        val topSeries = db.getVodItems(activePlaylistId, MediaKind.SERIES, languagePreference = langPref, orderBy = "COALESCE(rating, 0) DESC, added_at DESC", limit = 160)
+        val resumeItems = db.getVodItemsByIds(progressList.map { it.itemId }.distinct())
+        val savedItems = db.getVodItemsByMergeKeys(watchlistKeys)
 
-        // A catalog entry is one title, even when several Xtream accounts provide it.
-        // Source options remain available from all accounts while playlist filters
-        // control which titles are visible in the currently selected catalog.
-        val items = rawItems.groupBy { it.mergeKey }.values.map { copies ->
-            val base = copies.first()
+        val grouped = groupByRelease(
+            (recentMovies + topMovies + recentSeries + topSeries + resumeItems + savedItems).distinctBy { it.id },
+            langPref,
+        )
+        val sourceCounts = db.countSourcesForMergeKeys(grouped.map { it.mergeKey })
+
+        val combined = grouped.map { base ->
             val withEnrich = enrichments[base.mergeKey]?.let { applyEnrichment(base, it) } ?: base
-            val sources = (withEnrich.alternateSources + allSourcesByKey[base.mergeKey].orEmpty())
-                .distinctBy { "${it.playlistId}:${it.streamId}" }
-            val progress = progressByKey[base.mergeKey] ?: progressList
-                .filter { it.mediaKey.startsWith("${base.mergeKey}:S") }
-                .maxByOrNull { it.updatedAt }
             withEnrich.copy(
-                alternateSources = sources,
-                isInWatchlist = base.mergeKey in watchlistKeys,
-                progress = progress,
+                sourceCount = maxOf(base.sourceCount, sourceCounts[base.mergeKey] ?: 1),
+                isInWatchlist = withEnrich.mergeKey in watchlistKeys,
+                progress = progressByItem[withEnrich.id],
             )
         }
 
@@ -425,21 +507,48 @@ class CineoRepository private constructor(context: Context) {
             .filter { !it.completed && it.fraction in 0.01f..0.95f }
             .sortedByDescending { it.updatedAt }
 
-        val watchlistItems = items.filter { it.isInWatchlist }
+        val watchlistItems = combined.filter { it.isInWatchlist }
 
         _snapshot.value = CineoSnapshot(
             playlists = playlists,
             categories = categories,
-            items = items,
+            items = combined,
             continueWatching = continueWatching,
             watchlistItems = watchlistItems,
+            totalMovieCount = totalMovies,
+            totalSeriesCount = totalSeries,
             isLoading = false,
+            isSyncing = false,
+            syncStage = null,
+            syncCount = 0,
+            syncError = null,
             statusMessage = statusMessage,
         )
     }
 
+    private fun groupByRelease(items: List<VodItem>, langPref: LanguagePreference): List<VodItem> {
+        if (items.isEmpty()) return emptyList()
+        return items
+            .groupBy { it.mergeKey }
+            .values
+            .map { group ->
+                val best = group.sortedWith(
+                    compareBy<VodItem> { item ->
+                        val idx = langPref.order.indexOf(item.languageCode)
+                        when {
+                            idx >= 0 -> idx
+                            item.languageCode == "OTHER" -> langPref.order.size
+                            else -> langPref.order.size + 1
+                        }
+                    }.thenByDescending { TitleCleaner.qualityScore(it.qualityTag) }
+                        .thenByDescending { it.rating ?: 0.0 }
+                        .thenByDescending { it.addedAt },
+                ).first()
+                best.copy(sourceCount = maxOf(best.sourceCount, group.size))
+            }
+    }
+
     private fun applyEnrichment(item: VodItem, e: MetadataEnrichment): VodItem = item.copy(
-        canonicalMergeKey = item.mergeKey,
         posterUrl = e.posterUrl ?: item.posterUrl,
         backdropUrl = e.backdropUrl ?: item.backdropUrl,
         overview = e.overview?.takeIf { it.isNotBlank() } ?: item.overview,

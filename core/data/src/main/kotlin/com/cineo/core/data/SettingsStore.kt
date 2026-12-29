@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.cineo.core.model.AppSettings
 import com.cineo.core.model.CineoThemeId
+import com.cineo.core.model.LanguagePreference
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -30,6 +31,7 @@ class SettingsStore(private val context: Context) {
         val autoPlayNext = booleanPreferencesKey("auto_play_next")
         val hardwareDecoder = booleanPreferencesKey("hardware_decoder")
         val subtitleLang = stringPreferencesKey("subtitle_lang")
+        val languagePref = stringPreferencesKey("language_pref")
         val lastSyncMessage = stringPreferencesKey("last_sync_message")
         val lastSyncedAt = longPreferencesKey("last_synced_at")
     }
@@ -37,6 +39,8 @@ class SettingsStore(private val context: Context) {
     val settings: Flow<AppSettings> = context.cineoDataStore.data.map { prefs ->
         val themeName = prefs[Keys.themeId] ?: CineoThemeId.DARK_CINEMA.name
         val theme = CineoThemeId.entries.firstOrNull { it.name == themeName } ?: CineoThemeId.DARK_CINEMA
+        val langName = prefs[Keys.languagePref] ?: LanguagePreference.EN_THEN_ES.name
+        val langPref = LanguagePreference.entries.firstOrNull { it.name == langName } ?: LanguagePreference.EN_THEN_ES
         AppSettings(
             themeId = theme,
             activePlaylistId = prefs[Keys.activePlaylistId]?.takeIf { it.isNotBlank() },
@@ -53,6 +57,7 @@ class SettingsStore(private val context: Context) {
             autoPlayNextEpisode = prefs[Keys.autoPlayNext] ?: true,
             preferHardwareDecoder = prefs[Keys.hardwareDecoder] ?: true,
             preferredSubtitleLang = prefs[Keys.subtitleLang] ?: "en",
+            languagePreference = langPref,
             lastSyncMessage = prefs[Keys.lastSyncMessage] ?: "Monkeyballz TV demo catalog ready",
             lastSyncedAt = prefs[Keys.lastSyncedAt] ?: 0L,
         )
@@ -76,6 +81,7 @@ class SettingsStore(private val context: Context) {
                 autoPlayNextEpisode = prefs[Keys.autoPlayNext] ?: true,
                 preferHardwareDecoder = prefs[Keys.hardwareDecoder] ?: true,
                 preferredSubtitleLang = prefs[Keys.subtitleLang] ?: "en",
+                languagePreference = LanguagePreference.entries.firstOrNull { it.name == prefs[Keys.languagePref] } ?: LanguagePreference.EN_THEN_ES,
                 lastSyncMessage = prefs[Keys.lastSyncMessage] ?: "Monkeyballz TV demo catalog ready",
                 lastSyncedAt = prefs[Keys.lastSyncedAt] ?: 0L,
             )
@@ -97,6 +103,7 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.autoPlayNext] = next.autoPlayNextEpisode
             prefs[Keys.hardwareDecoder] = next.preferHardwareDecoder
             prefs[Keys.subtitleLang] = next.preferredSubtitleLang
+            prefs[Keys.languagePref] = next.languagePreference.name
             prefs[Keys.lastSyncMessage] = next.lastSyncMessage
             prefs[Keys.lastSyncedAt] = next.lastSyncedAt
         }

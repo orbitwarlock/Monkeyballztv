@@ -1,9 +1,15 @@
 package com.cineo.core.player
 
+import android.app.Activity
 import android.content.Context
+import android.os.Build
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.FrameLayout
 import androidx.annotation.OptIn
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -15,16 +21,19 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -90,16 +99,12 @@ fun CineoPlayerScreen(
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
-    val sourceUrls = remember(request) {
-        (listOf(request.streamUrl) + request.sources.map { it.streamUrl })
-            .filter { it.isNotBlank() }.distinct()
+    var currentSourceIndex by remember(request.streamUrl) { mutableStateOf(0) }
+    val activeUrl = remember(request, currentSourceIndex) {
+        request.sources.getOrNull(currentSourceIndex)?.streamUrl ?: request.streamUrl
     }
-    var currentSourceIndex by remember(request.mediaKey, request.streamUrl) { mutableStateOf(0) }
-    val activeUrl = sourceUrls.getOrNull(currentSourceIndex) ?: request.streamUrl
 
-    // Recreate the player when switching episodes so every progress callback
-    // belongs to the correct movie/episode and playback starts at its own resume point.
-    val player = remember(context, request.mediaKey, request.streamUrl) {
+    val player = remember(context) {
         buildExoPlayer(context)
     }
 
@@ -110,18 +115,67 @@ fun CineoPlayerScreen(
     var controlsVisible by remember { mutableStateOf(true) }
     var subtitlesEnabled by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var retryNonce by remember { mutableStateOf(0) }
+    // 0 = Fit, 1 = Fill (Crop edge-to-edge), 2 = Stretch (Full screen)
+    var resizeModeIndex by remember { mutableStateOf(0) }
+    val resizeMode = when (resizeModeIndex) {
+        1 -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+        2 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+        else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+    }
+    val resizeLabel = when (resizeModeIndex) {
+        1 -> "Fill"
+        2 -> "Stretch"
+        else -> "Fit"
+    }
 
-    LaunchedEffect(activeUrl) {
+    // Hide status bar & navigation bar while playing (immersive edge-to-edge including display cutout)
+    DisposableEffect(context) {
+        val activity = context as? Activity
+        val window = activity?.window
+        val previousCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && window != null) {
+            window.attributes.layoutInDisplayCutoutMode
+        } else {
+            0
+        }
+        if (window != null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                window.attributes = window.attributes.apply {
+                    layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+            }
+            val controller = WindowCompat.getInsetsController(window, window.decorView)
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        }
+        onDispose {
+            if (window != null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    window.attributes = window.attributes.apply {
+                        layoutInDisplayCutoutMode = previousCutoutMode
+                    }
+                }
+                val controller = WindowCompat.getInsetsController(window, window.decorView)
+                controller.show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
+
+    LaunchedEffect(activeUrl, retryNonce) {
         errorMessage = null
         isBuffering = true
-        player.setMediaItem(MediaItem.fromUri(activeUrl))
+        val mediaItem = MediaItem.fromUri(activeUrl)
+        if (request.startPositionMs > 0L) {
+            // Pass startPositionMs directly to setMediaItem so ExoPlayer seeks safely once stream metadata loads.
+            player.setMediaItem(mediaItem, request.startPositionMs)
+        } else {
+            player.setMediaItem(mediaItem)
+        }
         player.prepare()
-        val resumeAt = if (currentSourceIndex == 0) request.startPositionMs else positionMs
-        if (resumeAt > 0L) player.seekTo(resumeAt)
         player.playWhenReady = true
     }
 
-    DisposableEffect(player, request) {
+    DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
@@ -130,6 +184,7 @@ fun CineoPlayerScreen(
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
                 if (playbackState == Player.STATE_ENDED) {
+                    val safeDuration = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 1L
                     onProgressUpdate(
                         WatchProgress(
                             mediaKey = request.mediaKey,
@@ -139,8 +194,8 @@ fun CineoPlayerScreen(
                             title = request.title,
                             subtitle = request.subtitle,
                             artworkUrl = request.artworkUrl,
-                            positionMs = player.duration.coerceAtLeast(1L),
-                            durationMs = player.duration.coerceAtLeast(1L),
+                            positionMs = safeDuration,
+                            durationMs = safeDuration,
                             completed = true,
                         ),
                     )
@@ -149,16 +204,18 @@ fun CineoPlayerScreen(
             }
 
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                if (currentSourceIndex < sourceUrls.lastIndex) {
-                    currentSourceIndex++
+                val rootCause = generateSequence<Throwable>(error.cause) { it.cause }
+                    .lastOrNull()?.message?.takeIf { it.isNotBlank() }
+                errorMessage = if (rootCause != null) {
+                    "Playback error (${error.errorCodeName}): $rootCause"
                 } else {
-                    errorMessage = "Playback error (${error.errorCodeName}). No working sources remain."
+                    "Playback error (${error.errorCodeName}). Check network or switch source."
                 }
             }
         }
         player.addListener(listener)
         onDispose {
-            val dur = player.duration.coerceAtLeast(0L)
+            val dur = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
             val pos = player.currentPosition.coerceAtLeast(0L)
             if (dur > 0L && pos > 3_000L) {
                 onProgressUpdate(
@@ -182,11 +239,11 @@ fun CineoPlayerScreen(
     }
 
     // Track playback position & auto-save every 5 seconds
-    LaunchedEffect(player, request) {
+    LaunchedEffect(player) {
         var tick = 0
         while (true) {
             positionMs = player.currentPosition.coerceAtLeast(0L)
-            durationMs = player.duration.coerceAtLeast(0L)
+            durationMs = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
             if (tick % 5 == 0 && durationMs > 0L && positionMs > 3_000L) {
                 onProgressUpdate(
                     WatchProgress(
@@ -231,11 +288,16 @@ fun CineoPlayerScreen(
                 PlayerView(ctx).apply {
                     this.player = player
                     useController = false
-                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    this.resizeMode = resizeMode
                     layoutParams = FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT,
                     )
+                }
+            },
+            update = { view ->
+                if (view.resizeMode != resizeMode) {
+                    view.resizeMode = resizeMode
                 }
             },
         )
@@ -262,21 +324,35 @@ fun CineoPlayerScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(msg, color = Color.White, fontWeight = FontWeight.Medium)
-                    if (sourceUrls.size > 1) {
-                        Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Surface(
                             color = accentColor,
                             shape = RoundedCornerShape(50),
-                            modifier = Modifier.clickable {
-                                currentSourceIndex = (currentSourceIndex + 1) % sourceUrls.size
-                            },
+                            modifier = Modifier.clickable { retryNonce++ },
                         ) {
                             Text(
-                                text = "Switch Source",
+                                text = "Retry",
                                 color = Color.White,
                                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
                                 fontWeight = FontWeight.SemiBold,
                             )
+                        }
+                        if (request.sources.size > 1) {
+                            Surface(
+                                color = Color(0xFF334155),
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier.clickable {
+                                    currentSourceIndex = (currentSourceIndex + 1) % request.sources.size
+                                },
+                            ) {
+                                Text(
+                                    text = "Switch Source",
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
                         }
                     }
                 }
@@ -301,7 +377,8 @@ fun CineoPlayerScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = if (isTv) 36.dp else 16.dp, vertical = if (isTv) 28.dp else 20.dp)
+                        .safeDrawingPadding()
+                        .padding(horizontal = if (isTv) 36.dp else 16.dp, vertical = if (isTv) 20.dp else 12.dp)
                         .align(Alignment.TopCenter),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -332,12 +409,12 @@ fun CineoPlayerScreen(
                             )
                         }
                     }
-                    if (sourceUrls.size > 1) {
+                    if (request.sources.size > 1) {
                         Surface(
                             color = Color(0x771E293B),
                             shape = RoundedCornerShape(50),
                             modifier = Modifier.clickable {
-                                currentSourceIndex = (currentSourceIndex + 1) % sourceUrls.size
+                                currentSourceIndex = (currentSourceIndex + 1) % request.sources.size
                             },
                         ) {
                             Row(
@@ -346,13 +423,39 @@ fun CineoPlayerScreen(
                             ) {
                                 Icon(Icons.Rounded.SwapHoriz, null, tint = Color.White, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
+                                val src = request.sources.getOrNull(currentSourceIndex)
                                 Text(
-                                    text = request.sources.firstOrNull { it.streamUrl == activeUrl }?.qualityLabel ?: "Source ${currentSourceIndex + 1}",
+                                    text = listOfNotNull(
+                                        src?.qualityLabel?.takeIf { it.isNotBlank() },
+                                        src?.languageCode?.takeIf { it != "OTHER" },
+                                    ).joinToString(" • ").ifBlank { "Source" },
                                     color = Color.White,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold,
                                 )
                             }
+                        }
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    Surface(
+                        color = Color(0x771E293B),
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier.clickable {
+                            resizeModeIndex = (resizeModeIndex + 1) % 3
+                        },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Rounded.AspectRatio, "Screen Fill", tint = Color.White, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = resizeLabel,
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
                         }
                     }
                 }
@@ -402,7 +505,8 @@ fun CineoPlayerScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .align(Alignment.BottomCenter)
-                        .padding(horizontal = if (isTv) 36.dp else 20.dp, vertical = if (isTv) 28.dp else 20.dp),
+                        .safeDrawingPadding()
+                        .padding(horizontal = if (isTv) 36.dp else 20.dp, vertical = if (isTv) 20.dp else 12.dp),
                 ) {
                     Slider(
                         value = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f,
@@ -472,13 +576,24 @@ fun CineoPlayerScreen(
 
 @OptIn(UnstableApi::class)
 private fun buildExoPlayer(context: Context): ExoPlayer {
+    val cookieStore = java.util.concurrent.ConcurrentHashMap<String, List<okhttp3.Cookie>>()
     val okHttp = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
+        .cookieJar(
+            object : okhttp3.CookieJar {
+                override fun saveFromResponse(url: okhttp3.HttpUrl, cookies: List<okhttp3.Cookie>) {
+                    if (cookies.isNotEmpty()) cookieStore[url.host] = cookies
+                }
+                override fun loadForRequest(url: okhttp3.HttpUrl): List<okhttp3.Cookie> =
+                    cookieStore[url.host].orEmpty()
+            },
+        )
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
         .followRedirects(true)
+        .followSslRedirects(true)
         .build()
     val dataSourceFactory = OkHttpDataSource.Factory(okHttp)
-        .setUserAgent("MonkeyballzTV-Android-VOD/1.0")
+        .setUserAgent("VLC/3.0.20 LibVLC/3.0.20")
     val renderersFactory = DefaultRenderersFactory(context)
         .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
     return ExoPlayer.Builder(context, renderersFactory)

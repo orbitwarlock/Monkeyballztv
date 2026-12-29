@@ -2,8 +2,8 @@ package com.cineo.tv
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
@@ -76,7 +76,17 @@ class TvMainActivity : ComponentActivity() {
                 var detailItem by remember { mutableStateOf<VodItem?>(null) }
                 var detailEpisodes by remember { mutableStateOf<List<VodEpisode>>(emptyList()) }
                 var playbackRequest by remember { mutableStateOf<PlaybackRequest?>(null) }
-                BackHandler(enabled = playbackRequest != null || detailItemId != null || activeNav != "home") {
+
+                LaunchedEffect(detailItemId) {
+                    val id = detailItemId ?: return@LaunchedEffect
+                    val (loaded, eps) = repository.getItemWithDetails(id)
+                    detailItem = loaded
+                    detailEpisodes = eps
+                }
+
+                // Proper Android TV remote Back button handling
+                val canGoBack = playbackRequest != null || detailItemId != null || activeNav != "home"
+                BackHandler(enabled = canGoBack) {
                     when {
                         playbackRequest != null -> playbackRequest = null
                         detailItemId != null -> {
@@ -84,15 +94,8 @@ class TvMainActivity : ComponentActivity() {
                             detailItem = null
                             detailEpisodes = emptyList()
                         }
-                        else -> activeNav = "home"
+                        activeNav != "home" -> activeNav = "home"
                     }
-                }
-
-                LaunchedEffect(detailItemId) {
-                    val id = detailItemId ?: return@LaunchedEffect
-                    val (loaded, eps) = repository.getItemWithDetails(id)
-                    detailItem = loaded
-                    detailEpisodes = eps
                 }
 
                 when {
@@ -112,10 +115,9 @@ class TvMainActivity : ComponentActivity() {
                                         subtitle = "S${next.seasonNumber}:E${next.episodeNumber} • ${next.title}",
                                         streamUrl = next.streamUrl,
                                         startPositionMs = 0L,
-                                        mediaKey = "${req.mediaKey.substringBefore(":S")}:S${next.seasonNumber}:E${next.episodeNumber}",
+                                        mediaKey = "${req.itemId}:S${next.seasonNumber}:E${next.episodeNumber}",
                                         kind = MediaKind.SERIES,
                                         artworkUrl = next.stillUrl ?: req.artworkUrl,
-                                        nextEpisode = detailEpisodes.getOrNull(detailEpisodes.indexOfFirst { it.id == next.id } + 1),
                                     )
                                 }
                             },
@@ -202,7 +204,7 @@ class TvMainActivity : ComponentActivity() {
                                         },
                                         onToggleWatchlist = { item -> scope.launch { repository.toggleWatchlist(item) } },
                                         onResumeProgress = { p ->
-                                            val matched = snapshot.items.firstOrNull { it.id == p.itemId || p.mediaKey == it.mergeKey || p.mediaKey.startsWith("${it.mergeKey}:S") }
+                                            val matched = snapshot.items.firstOrNull { it.id == p.itemId }
                                             if (matched != null) {
                                                 detailItem = matched
                                                 detailItemId = matched.id
@@ -225,6 +227,7 @@ class TvMainActivity : ComponentActivity() {
                                         onOpenDetail = { item -> detailItem = item; detailItemId = item.id },
                                     )
                                     "search" -> TvSearchScreen(
+                                        repository = repository,
                                         snapshot = snapshot,
                                         onOpenDetail = { item -> detailItem = item; detailItemId = item.id },
                                     )
