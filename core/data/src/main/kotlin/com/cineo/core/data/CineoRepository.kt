@@ -10,7 +10,7 @@ import com.cineo.core.model.MetadataEnrichment
 import com.cineo.core.model.PlaylistAccount
 import com.cineo.core.model.StreamingService
 import com.cineo.core.model.SyncBundle
-import com.cineo.core.model.TitleCleaner
+import com.cineo.core.model.groupByRelease
 import com.cineo.core.model.TraktDeviceCode
 import com.cineo.core.model.UserProfile
 import com.cineo.core.model.VodCategory
@@ -259,7 +259,6 @@ class CineoRepository private constructor(context: Context) {
             else -> "added_at DESC"
         }
         val watchlistKeys = db.getWatchlistKeys()
-        val progressByItem = db.getProgressList().groupBy { it.itemId }.mapValues { it.value.maxByOrNull { p -> p.updatedAt } }
         val raw = db.getVodItems(
             playlistId = currentSettings.activePlaylistId,
             kind = kind,
@@ -273,6 +272,8 @@ class CineoRepository private constructor(context: Context) {
             hideAdult = hideAdult,
         )
         val grouped = groupByRelease(raw, langPref).take(limit)
+        if (grouped.isEmpty()) return@withContext emptyList()
+        val progressByItem = db.getLatestProgress(grouped.map { it.id })
         val enrichments = db.getEnrichmentsForMergeKeys(grouped.map { it.mergeKey })
         grouped.map { base ->
             val withEnrich = enrichments[base.mergeKey]?.let { applyEnrichment(base, it) } ?: base
@@ -296,7 +297,6 @@ class CineoRepository private constructor(context: Context) {
             emptySet()
         }
         val watchlistKeys = db.getWatchlistKeys()
-        val progressByItem = db.getProgressList().groupBy { it.itemId }.mapValues { it.value.maxByOrNull { p -> p.updatedAt } }
         val raw = db.getVodItemsByService(
             service = service,
             playlistId = currentSettings.activePlaylistId,
@@ -307,6 +307,8 @@ class CineoRepository private constructor(context: Context) {
             hideAdult = hideAdult,
         )
         val grouped = groupByRelease(raw, currentSettings.languagePreference).take(limit)
+        if (grouped.isEmpty()) return@withContext emptyList()
+        val progressByItem = db.getLatestProgress(grouped.map { it.id })
         val enrichments = db.getEnrichmentsForMergeKeys(grouped.map { it.mergeKey })
         grouped.map { base ->
             val withEnrich = enrichments[base.mergeKey]?.let { applyEnrichment(base, it) } ?: base
@@ -811,13 +813,15 @@ class CineoRepository private constructor(context: Context) {
         val totalSeries = db.countItems(activePlaylistId, MediaKind.SERIES)
         val watchlistKeys = db.getWatchlistKeys()
         val progressList = db.getProgressList()
-        val progressByItem = progressList.groupBy { it.itemId }.mapValues { it.value.maxByOrNull { p -> p.updatedAt } }
+        // getProgressList returns newest first, including separate episode records.
+        val progressByItem = linkedMapOf<String, WatchProgress>()
+        for (entry in progressList) progressByItem.putIfAbsent(entry.itemId, entry)
 
         val recentMovies = db.getVodItems(activePlaylistId, MediaKind.MOVIE, languagePreference = langPref, orderBy = "added_at DESC", limit = 160, hiddenCategories = hiddenCats, hideAdult = hideAdult)
         val topMoviesRaw = db.getVodItems(activePlaylistId, MediaKind.MOVIE, languagePreference = langPref, orderBy = "COALESCE(rating, 0) DESC, added_at DESC", limit = 160, hiddenCategories = hiddenCats, hideAdult = hideAdult)
         val recentSeries = db.getVodItems(activePlaylistId, MediaKind.SERIES, languagePreference = langPref, orderBy = "added_at DESC", limit = 160, hiddenCategories = hiddenCats, hideAdult = hideAdult)
         val topSeries = db.getVodItems(activePlaylistId, MediaKind.SERIES, languagePreference = langPref, orderBy = "COALESCE(rating, 0) DESC, added_at DESC", limit = 160, hiddenCategories = hiddenCats, hideAdult = hideAdult)
-        val resumeItems = db.getVodItemsByIds(progressList.map { it.itemId }.distinct())
+        val resumeItems = db.getVodItemsByIds(progressByItem.keys.toList())
         val savedItems = db.getVodItemsByMergeKeys(watchlistKeys)
 
         val grouped = groupByRelease(
@@ -873,28 +877,6 @@ class CineoRepository private constructor(context: Context) {
             syncError = null,
             statusMessage = statusMessage,
         )
-    }
-
-    private fun groupByRelease(items: List<VodItem>, langPref: LanguagePreference): List<VodItem> {
-        if (items.isEmpty()) return emptyList()
-        return items
-            .groupBy { it.mergeKey }
-            .values
-            .map { group ->
-                val best = group.sortedWith(
-                    compareBy<VodItem> { item ->
-                        val idx = langPref.order.indexOf(item.languageCode)
-                        when {
-                            idx >= 0 -> idx
-                            item.languageCode == "OTHER" -> langPref.order.size
-                            else -> langPref.order.size + 1
-                        }
-                    }.thenByDescending { TitleCleaner.qualityScore(it.qualityTag) }
-                        .thenByDescending { it.rating ?: 0.0 }
-                        .thenByDescending { it.addedAt },
-                ).first()
-                best.copy(sourceCount = maxOf(best.sourceCount, group.size))
-            }
     }
 
     private fun applyEnrichment(item: VodItem, e: MetadataEnrichment): VodItem = item.copy(

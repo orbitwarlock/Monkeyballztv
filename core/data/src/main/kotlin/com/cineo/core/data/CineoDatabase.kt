@@ -46,6 +46,7 @@ class CineoDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
         db.execSQL("CREATE TABLE episodes (id TEXT PRIMARY KEY, series_item_id TEXT NOT NULL, season_num INTEGER NOT NULL, ep_num INTEGER NOT NULL, payload TEXT NOT NULL)")
         db.execSQL("CREATE INDEX idx_ep_series ON episodes(series_item_id)")
         db.execSQL("CREATE TABLE watch_progress (media_key TEXT PRIMARY KEY, item_id TEXT NOT NULL, updated_at INTEGER NOT NULL, payload TEXT NOT NULL)")
+        createProgressIndex(db)
         db.execSQL("CREATE TABLE watchlist (merge_key TEXT PRIMARY KEY, added_at INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE enrichments (merge_key TEXT PRIMARY KEY, updated_at INTEGER NOT NULL, payload TEXT NOT NULL)")
     }
@@ -70,6 +71,11 @@ class CineoDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
                 rebuildFtsIndex(db)
             }
         }
+        if (oldVersion < 5) createProgressIndex(db)
+    }
+
+    private fun createProgressIndex(db: SQLiteDatabase) {
+        db.execSQL("CREATE INDEX idx_progress_item_time ON watch_progress(item_id, updated_at DESC)")
     }
 
     private fun createFtsTable(db: SQLiteDatabase) {
@@ -670,6 +676,27 @@ class CineoDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
     fun getProgressList(): List<WatchProgress> =
         readJsonList("SELECT payload FROM watch_progress ORDER BY updated_at DESC") { json.decodeFromString(it) }
 
+    fun getLatestProgress(itemIds: List<String>): Map<String, WatchProgress> {
+        val latest = mutableMapOf<String, WatchProgress>()
+        // Stay below the SQLite bind limit on older Android devices.
+        for (batch in itemIds.chunked(900)) {
+            val placeholders = batch.joinToString(",") { "?" }
+            val sql = "SELECT item_id, payload FROM watch_progress WHERE item_id IN ($placeholders) " +
+                "ORDER BY item_id, updated_at DESC"
+            readableDatabase.rawQuery(sql, batch.toTypedArray()).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val id = cursor.getString(0)
+                    if (id in latest) continue
+                    // A corrupt episode should not hide an older valid entry.
+                    val progress = runCatching { json.decodeFromString<WatchProgress>(cursor.getString(1)) }
+                        .getOrNull() ?: continue
+                    latest[id] = progress
+                }
+            }
+        }
+        return latest
+    }
+
     fun deleteProgress(mediaKey: String) {
         writableDatabase.delete("watch_progress", "media_key = ?", arrayOf(mediaKey))
     }
@@ -798,7 +825,7 @@ class CineoDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
 
     companion object {
         private const val DB_NAME = "cineo_vod.db"
-        private const val DB_VERSION = 4
+        private const val DB_VERSION = 5
         private const val VOD_COLUMNS =
             "id, remote_id, playlist_id, playlist_name, kind, raw_title, clean_title, year, cat_id, cat_name, " +
                 "poster_url, backdrop_url, rating, rating_source, genres, overview, cast_csv, director, " +
