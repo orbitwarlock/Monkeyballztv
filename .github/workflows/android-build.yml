@@ -40,7 +40,7 @@ jobs:
           echo "VERSION_CODE=${{ github.run_number }}" >> "$GITHUB_ENV"
           echo "VERSION_NAME=1.0.${{ github.run_number }}" >> "$GITHUB_ENV"
       - name: Run unit tests
-        run: ./gradlew :core:model:testDebugUnitTest :core:xtream:testDebugUnitTest --no-daemon --stacktrace
+        run: ./gradlew :core:model:testDebugUnitTest :core:xtream:testDebugUnitTest :core:data:testDebugUnitTest --no-daemon --stacktrace
       - name: Build minified R8 release APKs (Mobile + TV)
         env:
           SIGNING_KEYSTORE_PASSWORD: ${{ secrets.SIGNING_KEYSTORE_PASSWORD }}
@@ -54,6 +54,9 @@ jobs:
           mkdir -p release-apks
           cp app-mobile/build/outputs/apk/release/app-mobile-release.apk "release-apks/monkeyballztv-mobile-v${VERSION_NAME}.apk"
           cp app-tv/build/outputs/apk/release/app-tv-release.apk "release-apks/monkeyballztv-tv-v${VERSION_NAME}.apk"
+          # Through 1.0.17, TV picks the first APK containing "tv", even in the brand.
+          # Sort a TV copy first while keeping both original URLs for redirect fallback.
+          cp "release-apks/monkeyballztv-tv-v${VERSION_NAME}.apk" "release-apks/android-tv-v${VERSION_NAME}.apk"
           (cd release-apks && sha256sum *.apk > SHA256SUMS.txt)
           cat release-apks/SHA256SUMS.txt
           keytool -printcert -jarfile "release-apks/monkeyballztv-mobile-v${VERSION_NAME}.apk" | grep -E "Owner:|SHA256:" || "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "release-apks/monkeyballztv-mobile-v${VERSION_NAME}.apk" | grep -E "DN:|SHA-256" || true
@@ -71,8 +74,10 @@ jobs:
           body: |
             Minified R8 release build from commit `${{ github.sha }}`.
             Open **Settings → App Updates** inside Monkeyballz TV (Mobile or Android TV) to update directly in-app.
+            The two TV downloads are identical. The extra `android-tv` filename supports older TV updaters.
             > First-time note: if your current install was signed with an older ephemeral debug key, uninstall it once before installing this release. Every update after this uses the same persistent signing key.
           files: |
+            release-apks/android-tv-v${{ env.VERSION_NAME }}.apk
             release-apks/monkeyballztv-mobile-v${{ env.VERSION_NAME }}.apk
             release-apks/monkeyballztv-tv-v${{ env.VERSION_NAME }}.apk
             release-apks/SHA256SUMS.txt
