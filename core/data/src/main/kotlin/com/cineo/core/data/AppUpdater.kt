@@ -190,7 +190,12 @@ object AppUpdater {
         }
     }
 
-    private fun parseReleaseJson(
+    private fun apkName(tag: String, isTv: Boolean): String {
+        val flavor = if (isTv) "tv" else "mobile"
+        return "monkeyballztv-$flavor-$tag.apk"
+    }
+
+    internal fun parseReleaseJson(
         body: String,
         isTv: Boolean,
         currentVersion: String,
@@ -206,19 +211,11 @@ object AppUpdater {
         if (!isNewer) return null
 
         val assets = root["assets"] as? JsonArray ?: JsonArray(emptyList())
-        val keyword = if (isTv) "tv" else "mobile"
-        val apkAsset = assets
-            .mapNotNull { it as? JsonObject }
-            .firstOrNull { obj ->
-                val name = obj["name"]?.asStringOrNull().orEmpty().lowercase()
-                name.endsWith(".apk") && keyword in name
-            }
-            ?: assets.mapNotNull { it as? JsonObject }
-                .firstOrNull { obj -> obj["name"]?.asStringOrNull().orEmpty().lowercase().endsWith(".apk") }
-            ?: return null
-
+        // Both filenames contain "tv" in the brand. Never offer the other package.
+        val name = apkName(tag, isTv)
+        val apkAsset = assets.filterIsInstance<JsonObject>()
+            .firstOrNull { it["name"]?.asStringOrNull() == name } ?: return null
         val url = apkAsset["browser_download_url"]?.asStringOrNull() ?: return null
-        val name = apkAsset["name"]?.asStringOrNull() ?: "monkeyballztv-update.apk"
         val size = apkAsset["size"]?.asLongOrNull() ?: 0L
         val releasePageUrl = root["html_url"]?.asStringOrNull()
             ?: "https://github.com/$GITHUB_OWNER/$GITHUB_REPO/releases/tag/$tag"
@@ -263,8 +260,7 @@ object AppUpdater {
         val isNewer = isNewerVersion(remoteVersion, currentVersion) ||
             (remoteVersion == currentVersion && inferredCode != null && inferredCode > currentCode && currentCode > 1L)
         if (!isNewer) return null
-        val flavor = if (isTv) "tv" else "mobile"
-        val assetName = "monkeyballztv-$flavor-$tag.apk"
+        val assetName = apkName(tag, isTv)
         val downloadUrl = "https://github.com/$GITHUB_OWNER/$GITHUB_REPO/releases/download/$tag/$assetName"
         val shaUrl = "https://github.com/$GITHUB_OWNER/$GITHUB_REPO/releases/download/$tag/SHA256SUMS.txt"
         return AppUpdateInfo(
